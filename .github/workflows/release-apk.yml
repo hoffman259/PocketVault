@@ -1,0 +1,54 @@
+name: Build & Release PocketVault APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests & build debug APK
+        run: ./gradlew testDebugUnitTest assembleDebug
+
+      - name: Copy APK to friendly filename
+        run: cp app/build/outputs/apk/debug/app-debug.apk PocketVault.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PocketVault-APK
+          path: PocketVault.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && format('PocketVault {0}', github.ref_name) || 'PocketVault (Latest Build)' }}
+          body: |
+            Download **`PocketVault.apk`** below on your Android phone and tap it to install.
+
+            - All financial data stays encrypted on your phone (SQLCipher AES-256).
+            - Includes SimpleFIN Bridge sync, CSV/Excel/PDF statement import, offline rules + optional LAN Ollama, and Sample Data mode.
+          files: PocketVault.apk
+          make_latest: true

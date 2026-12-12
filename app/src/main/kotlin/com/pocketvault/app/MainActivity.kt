@@ -1,0 +1,265 @@
+package com.pocketvault.app
+
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.pocketvault.app.ui.VaultViewModel
+import com.pocketvault.app.ui.screens.AlertsAndBudgetsScreen
+import com.pocketvault.app.ui.screens.OverviewScreen
+import com.pocketvault.app.ui.screens.SpendingScreen
+import com.pocketvault.app.ui.screens.VaultHubScreen
+import com.pocketvault.app.ui.screens.VaultLockScreen
+import com.pocketvault.app.ui.screens.WealthScreen
+import com.pocketvault.app.ui.theme.PocketVaultTheme
+import java.time.LocalDate
+
+private enum class PocketTab(val label: String, val icon: ImageVector) {
+    OVERVIEW("Overview", Icons.Default.Dashboard),
+    SPENDING("Spending", Icons.Default.PieChart),
+    ALERTS("Alerts", Icons.Default.TrendingUp),
+    WEALTH("Wealth", Icons.Default.AccountBalanceWallet),
+    VAULT("Vault", Icons.Default.Shield),
+}
+
+class MainActivity : FragmentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            PocketVaultTheme {
+                PocketVaultRoot(
+                    onPromptBiometric = { onSuccess, onError ->
+                        launchBiometricPrompt(onSuccess, onError)
+                    },
+                    resolveFileName = { uri -> queryDisplayName(uri) },
+                )
+            }
+        }
+    }
+
+    private fun launchBiometricPrompt(
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    onError(errString.toString())
+                }
+            },
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock PocketVault")
+            .setSubtitle("Authenticate to decrypt your local vault")
+            .setNegativeButtonText("Use Passphrase")
+            .build()
+        prompt.authenticate(info)
+    }
+
+    private fun queryDisplayName(uri: Uri): String {
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                return cursor.getString(idx) ?: "statement.csv"
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "statement.csv"
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PocketVaultRoot(
+    viewModel: VaultViewModel = viewModel(),
+    onPromptBiometric: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+    resolveFileName: (Uri) -> String,
+) {
+    val state by viewModel.state.collectAsState()
+    val isBusy by viewModel.isBusy.collectAsState()
+    val statusMessage by viewModel.statusMessage.collectAsState()
+    val pendingImport by viewModel.pendingImport.collectAsState()
+    val ollamaModels by viewModel.ollamaModels.collectAsState()
+
+    if (!state.isUnlocked) {
+        VaultLockScreen(
+            isInitialized = state.isInitialized,
+            biometricAvailable = state.biometricAvailable,
+            isBusy = isBusy,
+            onSetupVault = { pass, loadSample, onErr -> viewModel.setupVault(pass, loadSample, onErr) },
+            onUnlockPassphrase = { pass, onErr -> viewModel.unlockWithPassphrase(pass, onErr) },
+            onRequestBiometric = {
+                onPromptBiometric(
+                    { viewModel.unlockWithBiometrics {} },
+                    {},
+                )
+            },
+        )
+        return
+    }
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var importAccountTarget by remember { mutableStateOf("acct_default_import") }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearStatusMessage()
+    }
+
+    val openDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val fileName = resolveFileName(uri)
+            viewModel.previewImport(uri, fileName, importAccountTarget)
+        }
+    }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportEncryptedBackup(uri)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("PocketVault") },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                PocketTab.entries.forEachIndexed { idx, tab ->
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = {
+                            if (tab == PocketTab.ALERTS && state.increasingAlerts.isNotEmpty()) {
+                                BadgedBox(badge = { Badge { Text("${state.increasingAlerts.size}") } }) {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            } else {
+                                Icon(tab.icon, contentDescription = tab.label)
+                            }
+                        },
+                        label = { Text(tab.label) },
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding)) {
+            when (PocketTab.entries[selectedTab]) {
+                PocketTab.OVERVIEW -> OverviewScreen(
+                    state = state,
+                    onNavigateToAlerts = { selectedTab = PocketTab.ALERTS.ordinal },
+                    onNavigateToSpending = { selectedTab = PocketTab.SPENDING.ordinal },
+                    onNavigateToVaultHub = { selectedTab = PocketTab.VAULT.ordinal },
+                    onSyncSimpleFin = { viewModel.syncSimpleFin() },
+                    onLoadSampleData = { viewModel.loadSampleData() },
+                )
+                PocketTab.SPENDING -> SpendingScreen(
+                    state = state,
+                    onSelectTimeframe = { viewModel.selectTimeframe(it) },
+                    onRecategorize = { tx, catId, createRule ->
+                        viewModel.recategorizeTransaction(tx, catId, createRule)
+                    },
+                )
+                PocketTab.ALERTS -> AlertsAndBudgetsScreen(
+                    state = state,
+                    onSaveBudget = { catId, limit, pct -> viewModel.saveBudget(catId, limit, pct) },
+                    onDeleteBudget = { viewModel.deleteBudget(it) },
+                )
+                PocketTab.WEALTH -> WealthScreen(state = state)
+                PocketTab.VAULT -> VaultHubScreen(
+                    state = state,
+                    isBusy = isBusy,
+                    pendingImport = pendingImport,
+                    ollamaModels = ollamaModels,
+                    onConnectSimpleFin = { viewModel.connectSimpleFin(it) },
+                    onSyncSimpleFin = { viewModel.syncSimpleFin() },
+                    onDisconnectSimpleFin = { viewModel.disconnectSimpleFin() },
+                    onAddManualAccount = { name, inst, type, cents ->
+                        viewModel.addManualAccount(name, inst, type, cents)
+                    },
+                    onPickImportFile = { acctId ->
+                        importAccountTarget = acctId
+                        openDocLauncher.launch(
+                            arrayOf(
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/pdf",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "application/octet-stream",
+                                "*/*",
+                            ),
+                        )
+                    },
+                    onReparsePdfWithOllama = { acctId -> viewModel.reparsePendingPdfWithOllama(acctId) },
+                    onCommitImport = { acctId, invert -> viewModel.commitPendingImport(acctId, invert) },
+                    onDismissImportPreview = { viewModel.dismissImportPreview() },
+                    onDeleteRule = { viewModel.deleteCustomRule(it) },
+                    onSaveOllama = { enabled, url, model -> viewModel.saveOllamaSettings(enabled, url, model) },
+                    onTestOllama = { viewModel.testOllama(it) },
+                    onRunOllamaCategorizer = { viewModel.runOllamaCategorizer() },
+                    onLoadSampleData = { viewModel.loadSampleData() },
+                    onClearSampleData = { viewModel.clearSampleData() },
+                    onToggleBiometrics = { viewModel.toggleBiometrics(it) },
+                    onExportBackup = {
+                        createBackupLauncher.launch("pocketvault-backup-${LocalDate.now()}.db.enc")
+                    },
+                    onLockVault = { viewModel.lockVault() },
+                )
+            }
+        }
+    }
+}

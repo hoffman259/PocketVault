@@ -1,0 +1,449 @@
+package com.pocketvault.app.domain.analytics
+
+import com.pocketvault.app.data.importer.TransactionFingerprint
+import com.pocketvault.app.data.model.Account
+import com.pocketvault.app.data.model.BalanceSnapshot
+import com.pocketvault.app.data.model.Budget
+import com.pocketvault.app.data.model.Category
+import com.pocketvault.app.data.model.Holding
+import com.pocketvault.app.data.model.Transaction
+import java.time.LocalDate
+import java.time.YearMonth
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+enum class Timeframe(val label: String, val months: Long) {
+    MONTHLY("1M", 1),
+    QUARTERLY("3M", 3),
+    YEARLY("1Y", 12),
+}
+
+data class CategorySpendSummary(
+    val category: Category,
+    val totalCents: Long,
+    val percentage: Double,
+    val transactionCount: Int,
+)
+
+data class MerchantSpendSummary(
+    val merchant: String,
+    val categoryName: String,
+    val totalCents: Long,
+    val transactionCount: Int,
+)
+
+data class SpendingBreakdown(
+    val timeframe: Timeframe,
+    val totalSpendCents: Long,
+    val byCategory: List<CategorySpendSummary>,
+    val topMerchants: List<MerchantSpendSummary>,
+)
+
+enum class IncreaseAlertType(val label: String) {
+    CATEGORY_CREEP("Category Creep"),
+    SUBSCRIPTION_HIKE("Recurring Hike"),
+    ANOMALY("Unusual Charge"),
+}
+
+data class IncreasingSpendAlert(
+    val id: String,
+    val type: IncreaseAlertType,
+    val title: String,
+    val subtitle: String,
+    val previousCents: Long,
+    val currentCents: Long,
+    val deltaCents: Long,
+    val percentIncrease: Double,
+    val categoryId: String? = null,
+)
+
+data class MonthlyCashFlow(
+    val month: YearMonth,
+    val incomeCents: Long,
+    val expenseCents: Long,
+    val netCents: Long,
+    val savingsRatePercent: Double,
+)
+
+enum class BudgetStatus {
+    ON_TRACK,
+    WARNING,
+    OVER_BUDGET,
+}
+
+data class BudgetProgress(
+    val budget: Budget,
+    val category: Category,
+    val spentCents: Long,
+    val remainingCents: Long,
+    val percentUsed: Double,
+    val projectedMonthEndCents: Long,
+    val status: BudgetStatus,
+)
+
+data class AssetAllocationSlice(
+    val assetClass: String,
+    val totalCents: Long,
+    val percentage: Double,
+)
+
+data class NetWorthPoint(
+    val date: LocalDate,
+    val netWorthCents: Long,
+)
+
+data class PortfolioSummary(
+    val netWorthCents: Long,
+    val totalAssetsCents: Long,
+    val totalLiabilitiesCents: Long,
+    val cashTotalCents: Long,
+    val investmentTotalCents: Long,
+    val debtTotalCents: Long,
+    val totalCostBasisCents: Long,
+    val totalGainLossCents: Long,
+    val allocation: List<AssetAllocationSlice>,
+    val netWorthHistory: List<NetWorthPoint>,
+)
+
+/**
+ * Pure Kotlin financial analytics engine powering PocketVault's dashboards,
+ * increasing-spend detector, budgets, cash flow, and investment views.
+ */
+object FinanceAnalyticsEngine {
+
+    fun computeSpendingBreakdown(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        timeframe: Timeframe,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): SpendingBreakdown {
+        val catMap = categories.associateBy { it.id }
+        val startDate = when (timeframe) {
+            Timeframe.MONTHLY -> referenceDate.withDayOfMonth(1)
+            Timeframe.QUARTERLY -> referenceDate.minusMonths(2).withDayOfMonth(1)
+            Timeframe.YEARLY -> referenceDate.minusMonths(11).withDayOfMonth(1)
+        }
+
+        val expenses = transactions.filter { tx ->
+            !tx.isTransfer &&
+                tx.amountCents < 0L &&
+                !tx.postedDate.isBefore(startDate) &&
+                !tx.postedDate.isAfter(referenceDate) &&
+                catMap[tx.categoryId]?.isTransfer != true
+        }
+
+        val totalSpend = expenses.sumOf { abs(it.amountCents) }
+
+        val byCategory = expenses
+            .groupBy { it.categoryId }
+            .mapNotNull { (catId, txs) ->
+                val cat = catMap[catId] ?: return@mapNotNull null
+                val sum = txs.sumOf { abs(it.amountCents) }
+                val pct = if (totalSpend > 0) (sum.toDouble() / totalSpend) * 100.0 else 0.0
+                CategorySpendSummary(
+                    category = cat,
+                    totalCents = sum,
+                    percentage = pct,
+                    transactionCount = txs.size,
+                )
+            }
+            .sortedByDescending { it.totalCents }
+
+        val topMerchants = expenses
+            .groupBy { it.merchant }
+            .map { (merchant, txs) ->
+                val primaryCat = txs.groupingBy { it.categoryId }.eachCount().maxByOrNull { it.value }?.key
+                MerchantSpendSummary(
+                    merchant = merchant,
+                    categoryName = catMap[primaryCat]?.name ?: "Uncategorized",
+                    totalCents = txs.sumOf { abs(it.amountCents) },
+                    transactionCount = txs.size,
+                )
+            }
+            .sortedByDescending { it.totalCents }
+            .take(10)
+
+        return SpendingBreakdown(
+            timeframe = timeframe,
+            totalSpendCents = totalSpend,
+            byCategory = byCategory,
+            topMerchants = topMerchants,
+        )
+    }
+
+    /**
+     * Detects three kinds of increasing spend:
+     * 1. Category Creep (current/latest month vs trailing 3-6 month average)
+     * 2. Recurring / Subscription Price Hikes (same merchant charging more than prior baseline)
+     * 3. Spending Anomalies (individual charges significantly above category average)
+     */
+    fun detectIncreasingSpend(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): List<IncreasingSpendAlert> {
+        val catMap = categories.associateBy { it.id }
+        val expenses = transactions.filter { tx ->
+            !tx.isTransfer &&
+                tx.amountCents < 0L &&
+                !tx.postedDate.isAfter(referenceDate) &&
+                catMap[tx.categoryId]?.isTransfer != true
+        }
+        if (expenses.isEmpty()) return emptyList()
+
+        val alerts = mutableListOf<IncreasingSpendAlert>()
+        val currentMonth = YearMonth.from(referenceDate)
+
+        // 1. Category Creep: compare currentMonth vs average of previous 3-6 months
+        val baselineMonths = (1L..6L).map { currentMonth.minusMonths(it) }.toSet()
+        val byCategoryAndMonth = expenses.groupBy { it.categoryId }
+        for ((catId, catTxs) in byCategoryAndMonth) {
+            val cat = catMap[catId] ?: continue
+            val currentSpend = catTxs
+                .filter { YearMonth.from(it.postedDate) == currentMonth }
+                .sumOf { abs(it.amountCents) }
+
+            val priorMonthTotals = catTxs
+                .filter { YearMonth.from(it.postedDate) in baselineMonths }
+                .groupBy { YearMonth.from(it.postedDate) }
+                .values
+                .map { monthTxs -> monthTxs.sumOf { abs(it.amountCents) } }
+
+            if (priorMonthTotals.size >= 2 && currentSpend > 0L) {
+                val avgPrior = priorMonthTotals.average().toLong()
+                val delta = currentSpend - avgPrior
+                if (avgPrior > 0L && delta >= 2_500L) { // at least +$25 increase
+                    val pct = (delta.toDouble() / avgPrior) * 100.0
+                    if (pct >= 15.0) {
+                        alerts += IncreasingSpendAlert(
+                            id = "creep_$catId",
+                            type = IncreaseAlertType.CATEGORY_CREEP,
+                            title = "${cat.name} up ${pct.roundToInt()}%",
+                            subtitle = "This month vs ${priorMonthTotals.size}-mo avg",
+                            previousCents = avgPrior,
+                            currentCents = currentSpend,
+                            deltaCents = delta,
+                            percentIncrease = pct,
+                            categoryId = catId,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Recurring / Subscription Price Hikes
+        val byMerchantKey = expenses.groupBy { TransactionFingerprint.normalizeForFingerprint(it.merchant) }
+        for ((key, mTxs) in byMerchantKey) {
+            if (key.isEmpty()) continue
+            val sortedByDate = mTxs.sortedBy { it.postedDate }
+            // Look for merchants billed at most once per month across >= 3 distinct months
+            val distinctMonths = sortedByDate.map { YearMonth.from(it.postedDate) }.distinct()
+            if (distinctMonths.size < 3 || sortedByDate.size > distinctMonths.size + 1) continue
+
+            val latest = sortedByDate.last()
+            val latestAmount = abs(latest.amountCents)
+            val priorAmounts = sortedByDate.dropLast(1).takeLast(4).map { abs(it.amountCents) }
+            if (priorAmounts.isEmpty()) continue
+
+            // Check that prior bills were consistent (within 10% of each other)
+            val priorMedian = priorAmounts.sorted()[priorAmounts.size / 2]
+            val priorConsistent = priorAmounts.all { amt ->
+                priorMedian > 0 && abs(amt - priorMedian).toDouble() / priorMedian <= 0.12
+            }
+            if (priorConsistent && latestAmount > priorMedian) {
+                val delta = latestAmount - priorMedian
+                val pct = (delta.toDouble() / priorMedian) * 100.0
+                if (delta >= 150L && pct >= 5.0) { // at least +$1.50 and +5%
+                    alerts += IncreasingSpendAlert(
+                        id = "hike_$key",
+                        type = IncreaseAlertType.SUBSCRIPTION_HIKE,
+                        title = "${latest.merchant} increased",
+                        subtitle = "Recurring bill rose ${pct.roundToInt()}%",
+                        previousCents = priorMedian,
+                        currentCents = latestAmount,
+                        deltaCents = delta,
+                        percentIncrease = pct,
+                        categoryId = latest.categoryId,
+                    )
+                }
+            }
+        }
+
+        // 3. Unusual / Anomaly Charges in the last 45 days
+        val recentCutoff = referenceDate.minusDays(45)
+        for ((catId, catTxs) in byCategoryAndMonth) {
+            if (catTxs.size < 5) continue
+            val amounts = catTxs.map { abs(it.amountCents).toDouble() }
+            val mean = amounts.average()
+            val variance = amounts.map { (it - mean) * (it - mean) }.average()
+            val stdDev = sqrt(variance)
+            val threshold = maxOf(mean * 2.2, mean + 2.0 * stdDev, 10_000.0) // at least $100
+
+            val outlier = catTxs
+                .filter { !it.postedDate.isBefore(recentCutoff) && abs(it.amountCents) >= threshold }
+                .maxByOrNull { abs(it.amountCents) }
+
+            if (outlier != null && mean > 0) {
+                val amt = abs(outlier.amountCents)
+                val meanLong = mean.toLong()
+                val pct = ((amt - meanLong).toDouble() / meanLong) * 100.0
+                alerts += IncreasingSpendAlert(
+                    id = "anom_${outlier.id}",
+                    type = IncreaseAlertType.ANOMALY,
+                    title = "Unusual charge: ${outlier.merchant}",
+                    subtitle = "${catMap[catId]?.name ?: "Expense"} on ${outlier.postedDate}",
+                    previousCents = meanLong,
+                    currentCents = amt,
+                    deltaCents = amt - meanLong,
+                    percentIncrease = pct,
+                    categoryId = catId,
+                )
+            }
+        }
+
+        return alerts.sortedWith(
+            compareByDescending<IncreasingSpendAlert> {
+                when (it.type) {
+                    IncreaseAlertType.SUBSCRIPTION_HIKE -> 3
+                    IncreaseAlertType.CATEGORY_CREEP -> 2
+                    IncreaseAlertType.ANOMALY -> 1
+                }
+            }.thenByDescending { it.deltaCents },
+        )
+    }
+
+    fun computeMonthlyCashFlow(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        monthsBack: Int = 6,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): List<MonthlyCashFlow> {
+        val catMap = categories.associateBy { it.id }
+        val currentMonth = YearMonth.from(referenceDate)
+        val months = ((monthsBack - 1) downTo 0).map { currentMonth.minusMonths(it.toLong()) }
+
+        return months.map { ym ->
+            val monthTxs = transactions.filter { tx ->
+                !tx.isTransfer &&
+                    YearMonth.from(tx.postedDate) == ym &&
+                    catMap[tx.categoryId]?.isTransfer != true
+            }
+            val income = monthTxs.filter { it.amountCents > 0L }.sumOf { it.amountCents }
+            val expense = monthTxs.filter { it.amountCents < 0L }.sumOf { abs(it.amountCents) }
+            val net = income - expense
+            val savingsRate = if (income > 0L) (net.toDouble() / income) * 100.0 else 0.0
+            MonthlyCashFlow(
+                month = ym,
+                incomeCents = income,
+                expenseCents = expense,
+                netCents = net,
+                savingsRatePercent = savingsRate,
+            )
+        }
+    }
+
+    fun computeBudgetProgress(
+        budgets: List<Budget>,
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): List<BudgetProgress> {
+        val catMap = categories.associateBy { it.id }
+        val ym = YearMonth.from(referenceDate)
+        val dayOfMonth = referenceDate.dayOfMonth.coerceAtLeast(1)
+        val daysInMonth = ym.lengthOfMonth()
+
+        val monthExpensesByCat = transactions
+            .filter { tx ->
+                !tx.isTransfer &&
+                    tx.amountCents < 0L &&
+                    YearMonth.from(tx.postedDate) == ym
+            }
+            .groupBy { it.categoryId }
+            .mapValues { (_, txs) -> txs.sumOf { abs(it.amountCents) } }
+
+        return budgets.mapNotNull { budget ->
+            val cat = catMap[budget.categoryId] ?: return@mapNotNull null
+            val spent = monthExpensesByCat[budget.categoryId] ?: 0L
+            val remaining = budget.monthlyLimitCents - spent
+            val pct = if (budget.monthlyLimitCents > 0L) {
+                (spent.toDouble() / budget.monthlyLimitCents) * 100.0
+            } else {
+                0.0
+            }
+            val projected = ((spent.toDouble() / dayOfMonth) * daysInMonth).toLong()
+            val status = when {
+                spent > budget.monthlyLimitCents -> BudgetStatus.OVER_BUDGET
+                pct >= budget.alertThresholdPercent || projected > budget.monthlyLimitCents -> BudgetStatus.WARNING
+                else -> BudgetStatus.ON_TRACK
+            }
+            BudgetProgress(
+                budget = budget,
+                category = cat,
+                spentCents = spent,
+                remainingCents = remaining,
+                percentUsed = pct,
+                projectedMonthEndCents = projected,
+                status = status,
+            )
+        }.sortedByDescending { it.percentUsed }
+    }
+
+    fun computePortfolioSummary(
+        accounts: List<Account>,
+        holdings: List<Holding>,
+        snapshots: List<BalanceSnapshot>,
+    ): PortfolioSummary {
+        val cashTotal = accounts
+            .filter { !it.type.isLiability && !it.type.isInvestment }
+            .sumOf { it.balanceCents }
+        val investmentTotal = accounts
+            .filter { it.type.isInvestment }
+            .sumOf { it.balanceCents }
+        val debtTotal = accounts
+            .filter { it.type.isLiability }
+            .sumOf { abs(it.balanceCents) }
+
+        val totalAssets = cashTotal + investmentTotal
+        val netWorth = totalAssets - debtTotal
+
+        val totalHoldingsValue = holdings.sumOf { it.marketValueCents }
+        val totalCostBasis = holdings.mapNotNull { it.costBasisCents }.sum()
+        val gainLoss = if (totalCostBasis > 0L) totalHoldingsValue - totalCostBasis else 0L
+
+        val allocation = holdings
+            .groupBy { it.assetClass }
+            .map { (cls, list) ->
+                val sum = list.sumOf { it.marketValueCents }
+                val pct = if (totalHoldingsValue > 0L) (sum.toDouble() / totalHoldingsValue) * 100.0 else 0.0
+                AssetAllocationSlice(cls, sum, pct)
+            }
+            .sortedByDescending { it.totalCents }
+
+        val accountTypeMap = accounts.associate { it.id to it.type }
+        val history = snapshots
+            .groupBy { it.snapshotDate }
+            .toSortedMap()
+            .map { (date, dateSnaps) ->
+                val nw = dateSnaps.sumOf { snap ->
+                    val type = accountTypeMap[snap.accountId]
+                    if (type?.isLiability == true) -abs(snap.balanceCents) else snap.balanceCents
+                }
+                NetWorthPoint(date, nw)
+            }
+
+        return PortfolioSummary(
+            netWorthCents = netWorth,
+            totalAssetsCents = totalAssets,
+            totalLiabilitiesCents = debtTotal,
+            cashTotalCents = cashTotal,
+            investmentTotalCents = investmentTotal,
+            debtTotalCents = debtTotal,
+            totalCostBasisCents = totalCostBasis,
+            totalGainLossCents = gainLoss,
+            allocation = allocation,
+            netWorthHistory = history,
+        )
+    }
+}

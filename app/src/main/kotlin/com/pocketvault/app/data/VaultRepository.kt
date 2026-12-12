@@ -1,0 +1,629 @@
+package com.pocketvault.app.data
+
+import android.content.Context
+import android.net.Uri
+import com.pocketvault.app.data.categorizer.OllamaClient
+import com.pocketvault.app.data.categorizer.RulesCategorizer
+import com.pocketvault.app.data.db.VaultDatabase
+import com.pocketvault.app.data.importer.ColumnMapping
+import com.pocketvault.app.data.importer.CsvExcelParser
+import com.pocketvault.app.data.importer.ParsedRow
+import com.pocketvault.app.data.importer.PdfStatementParser
+import com.pocketvault.app.data.importer.TransactionFingerprint
+import com.pocketvault.app.data.model.Account
+import com.pocketvault.app.data.model.AccountType
+import com.pocketvault.app.data.model.BalanceSnapshot
+import com.pocketvault.app.data.model.Budget
+import com.pocketvault.app.data.model.Category
+import com.pocketvault.app.data.model.CategoryRule
+import com.pocketvault.app.data.model.DefaultCategories
+import com.pocketvault.app.data.model.Holding
+import com.pocketvault.app.data.model.ImportBatch
+import com.pocketvault.app.data.model.ImportSourceType
+import com.pocketvault.app.data.model.RuleMatchType
+import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.data.model.VaultSettingsKeys
+import com.pocketvault.app.data.sync.SimpleFinClient
+import com.pocketvault.app.domain.analytics.BudgetProgress
+import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
+import com.pocketvault.app.domain.analytics.IncreasingSpendAlert
+import com.pocketvault.app.domain.analytics.MonthlyCashFlow
+import com.pocketvault.app.domain.analytics.PortfolioSummary
+import com.pocketvault.app.domain.analytics.SpendingBreakdown
+import com.pocketvault.app.domain.analytics.Timeframe
+import com.pocketvault.app.security.VaultSecurityManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
+import java.util.UUID
+
+data class VaultState(
+    val isInitialized: Boolean = false,
+    val isUnlocked: Boolean = false,
+    val biometricAvailable: Boolean = false,
+    val accounts: List<Account> = emptyList(),
+    val categories: List<Category> = DefaultCategories.all,
+    val transactions: List<Transaction> = emptyList(),
+    val holdings: List<Holding> = emptyList(),
+    val snapshots: List<BalanceSnapshot> = emptyList(),
+    val userRules: List<CategoryRule> = emptyList(),
+    val budgets: List<Budget> = emptyList(),
+    val importBatches: List<ImportBatch> = emptyList(),
+    val settings: Map<String, String> = emptyMap(),
+    val selectedTimeframe: Timeframe = Timeframe.MONTHLY,
+    val spendingBreakdown: SpendingBreakdown = SpendingBreakdown(Timeframe.MONTHLY, 0L, emptyList(), emptyList()),
+    val increasingAlerts: List<IncreasingSpendAlert> = emptyList(),
+    val cashFlow: List<MonthlyCashFlow> = emptyList(),
+    val budgetProgress: List<BudgetProgress> = emptyList(),
+    val portfolio: PortfolioSummary = PortfolioSummary(0, 0, 0, 0, 0, 0, 0, 0, emptyList(), emptyList()),
+) {
+    val isSimpleFinConnected: Boolean
+        get() = !settings[VaultSettingsKeys.SIMPLEFIN_ACCESS_URL].isNullOrBlank()
+
+    val isSampleDataLoaded: Boolean
+        get() = settings[VaultSettingsKeys.SAMPLE_DATA_LOADED] == "true"
+
+    val isOllamaEnabled: Boolean
+        get() = settings[VaultSettingsKeys.OLLAMA_ENABLED] == "true"
+
+    val ollamaUrl: String
+        get() = settings[VaultSettingsKeys.OLLAMA_BASE_URL] ?: "http://192.168.1.100:11434"
+
+    val ollamaModel: String
+        get() = settings[VaultSettingsKeys.OLLAMA_MODEL] ?: "llama3.2"
+}
+
+data class PendingImportPreview(
+    val fileName: String,
+    val sourceType: ImportSourceType,
+    val rows: List<ParsedRow>,
+    val duplicateFingerprints: Set<String>,
+    val rawPdfText: String? = null,
+    val headers: List<String> = emptyList(),
+    val rawTabularRows: List<List<String>> = emptyList(),
+    val columnMapping: ColumnMapping? = null,
+)
+
+class VaultRepository(private val appContext: Context) {
+
+    val security = VaultSecurityManager(appContext)
+    val simpleFinClient = SimpleFinClient()
+    val ollamaClient = OllamaClient()
+
+    private var db: VaultDatabase? = null
+    private var activeKey: ByteArray? = null
+
+    private val _state = MutableStateFlow(
+        VaultState(
+            isInitialized = security.isVaultInitialized(),
+            isUnlocked = false,
+            biometricAvailable = security.isBiometricWrappedKeyAvailable(),
+        ),
+    )
+    val state: StateFlow<VaultState> = _state.asStateFlow()
+
+    suspend fun setupPassphrase(passphrase: String, loadSampleImmediately: Boolean = false): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val chars = passphrase.toCharArray()
+                val key = security.setupPassphrase(chars)
+                chars.fill('\u0000')
+                openDatabaseWithKey(key)
+                if (loadSampleImmediately) {
+                    db?.let { SampleDataGenerator.loadInto(it) }
+                }
+                refreshState()
+            }
+        }
+
+    suspend fun unlockWithPassphrase(passphrase: String): Boolean = withContext(Dispatchers.IO) {
+        val chars = passphrase.toCharArray()
+        val key = security.verifyAndDeriveKey(chars)
+        chars.fill('\u0000')
+        if (key == null) return@withContext false
+        openDatabaseWithKey(key)
+        refreshState()
+        true
+    }
+
+    suspend fun unlockWithBiometricKey(): Boolean = withContext(Dispatchers.IO) {
+        val key = security.unwrapBiometricKey() ?: return@withContext false
+        openDatabaseWithKey(key)
+        refreshState()
+        true
+    }
+
+    fun enableBiometricUnlock(): Boolean {
+        val key = activeKey ?: return false
+        security.enableBiometricKeyWrap(key)
+        db?.putSetting(VaultSettingsKeys.BIOMETRIC_ENABLED, "true")
+        _state.value = _state.value.copy(biometricAvailable = true)
+        return true
+    }
+
+    fun disableBiometricUnlock() {
+        security.disableBiometricKeyWrap()
+        db?.putSetting(VaultSettingsKeys.BIOMETRIC_ENABLED, "false")
+        _state.value = _state.value.copy(biometricAvailable = false)
+    }
+
+    fun lockVault() {
+        db?.close()
+        db = null
+        activeKey?.fill(0)
+        activeKey = null
+        _state.value = VaultState(
+            isInitialized = security.isVaultInitialized(),
+            isUnlocked = false,
+            biometricAvailable = security.isBiometricWrappedKeyAvailable(),
+        )
+    }
+
+    private fun openDatabaseWithKey(key: ByteArray) {
+        db?.close()
+        activeKey?.fill(0)
+        activeKey = key.copyOf()
+        db = VaultDatabase(appContext, key.copyOf()).also {
+            // Force open immediately to verify decryption succeeds
+            it.readableDatabase
+        }
+    }
+
+    suspend fun setTimeframe(timeframe: Timeframe) = withContext(Dispatchers.IO) {
+        _state.value = _state.value.copy(selectedTimeframe = timeframe)
+        refreshState()
+    }
+
+    suspend fun refreshState() = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val accounts = database.getAllAccounts()
+        val categories = database.getAllCategories()
+        val transactions = database.getAllTransactions()
+        val holdings = database.getAllHoldings()
+        val snapshots = database.getAllBalanceSnapshots()
+        val rules = database.getAllRules()
+        val budgets = database.getAllBudgets()
+        val batches = database.getAllImportBatches()
+        val settings = database.getAllSettings()
+        val tf = _state.value.selectedTimeframe
+        val today = LocalDate.now()
+
+        val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today)
+        val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today)
+        val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 6, today)
+        val budgetProgress = FinanceAnalyticsEngine.computeBudgetProgress(budgets, transactions, categories, today)
+        val portfolio = FinanceAnalyticsEngine.computePortfolioSummary(accounts, holdings, snapshots)
+
+        _state.value = VaultState(
+            isInitialized = true,
+            isUnlocked = true,
+            biometricAvailable = security.isBiometricWrappedKeyAvailable(),
+            accounts = accounts,
+            categories = categories,
+            transactions = transactions,
+            holdings = holdings,
+            snapshots = snapshots,
+            userRules = rules,
+            budgets = budgets,
+            importBatches = batches,
+            settings = settings,
+            selectedTimeframe = tf,
+            spendingBreakdown = breakdown,
+            increasingAlerts = alerts,
+            cashFlow = cashFlow,
+            budgetProgress = budgetProgress,
+            portfolio = portfolio,
+        )
+    }
+
+    // --- Sample Data ---
+    suspend fun loadSampleData() = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        SampleDataGenerator.loadInto(database)
+        refreshState()
+    }
+
+    suspend fun clearSampleData() = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        database.clearSampleData()
+        refreshState()
+    }
+
+    // --- SimpleFIN Bridge ---
+    suspend fun connectSimpleFin(setupToken: String): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        simpleFinClient.claimSetupToken(setupToken).map { accessUrl ->
+            database.putSetting(VaultSettingsKeys.SIMPLEFIN_ACCESS_URL, accessUrl)
+            refreshState()
+            accessUrl
+        }
+    }
+
+    suspend fun disconnectSimpleFin() = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        database.removeSetting(VaultSettingsKeys.SIMPLEFIN_ACCESS_URL)
+        refreshState()
+    }
+
+    suspend fun syncSimpleFin(): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val accessUrl = database.getSetting(VaultSettingsKeys.SIMPLEFIN_ACCESS_URL)
+            ?: return@withContext Result.failure(IllegalStateException("SimpleFIN is not connected"))
+
+        simpleFinClient.fetchAccounts(accessUrl).map { payload ->
+            val userRules = database.getAllRules()
+            val existingFingerprints = database.getExistingTransactionFingerprints()
+            val existingExtIds = database.getExistingExternalIds()
+            val today = LocalDate.now()
+            val nowMs = System.currentTimeMillis()
+
+            payload.accounts.forEach { acct ->
+                database.upsertAccount(acct)
+                database.upsertBalanceSnapshots(
+                    listOf(
+                        BalanceSnapshot(
+                            id = "snap_${acct.id}_$today",
+                            accountId = acct.id,
+                            snapshotDate = today,
+                            balanceCents = acct.balanceCents,
+                        ),
+                    ),
+                )
+            }
+            database.upsertHoldings(payload.holdings)
+
+            val batchId = "sfin_${UUID.randomUUID().toString().take(8)}"
+            var dupes = 0
+            val newTxs = payload.transactions.mapNotNull { tx ->
+                if (tx.externalId != null && tx.externalId in existingExtIds) {
+                    dupes++
+                    return@mapNotNull null
+                }
+                if (tx.fingerprint in existingFingerprints) {
+                    dupes++
+                    return@mapNotNull null
+                }
+                val catResult = RulesCategorizer.categorize(
+                    merchant = tx.merchant,
+                    rawDescription = tx.rawDescription,
+                    amountCents = tx.amountCents,
+                    userRules = userRules,
+                )
+                tx.copy(
+                    categoryId = catResult.categoryId,
+                    isTransfer = catResult.isTransfer,
+                    importBatchId = batchId,
+                )
+            }
+
+            val inserted = database.insertTransactions(newTxs)
+            database.insertImportBatch(
+                ImportBatch(
+                    id = batchId,
+                    fileName = "SimpleFIN Bridge Sync",
+                    sourceType = ImportSourceType.SIMPLEFIN,
+                    importedAtEpochMs = nowMs,
+                    rowCount = inserted,
+                    duplicateCount = dupes,
+                ),
+            )
+            database.putSetting(VaultSettingsKeys.SIMPLEFIN_LAST_SYNC_MS, nowMs.toString())
+            refreshState()
+            "Synced ${payload.accounts.size} accounts, $inserted new transactions ($dupes duplicates skipped)."
+        }
+    }
+
+    // --- Manual Account Creation ---
+    suspend fun addManualAccount(
+        name: String,
+        institution: String,
+        type: AccountType,
+        balanceCents: Long,
+    ) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val id = "acct_${UUID.randomUUID().toString().take(8)}"
+        val signedBalance = if (type.isLiability) -kotlin.math.abs(balanceCents) else balanceCents
+        database.upsertAccount(
+            Account(
+                id = id,
+                name = name.trim(),
+                institution = institution.trim().ifBlank { "Manual" },
+                type = type,
+                balanceCents = signedBalance,
+            ),
+        )
+        database.upsertBalanceSnapshots(
+            listOf(
+                BalanceSnapshot(
+                    id = "snap_${id}_${LocalDate.now()}",
+                    accountId = id,
+                    snapshotDate = LocalDate.now(),
+                    balanceCents = signedBalance,
+                ),
+            ),
+        )
+        refreshState()
+    }
+
+    // --- Document Import (CSV, Excel, PDF) ---
+    suspend fun previewImportFile(
+        uri: Uri,
+        fileName: String,
+        targetAccountId: String,
+    ): Result<PendingImportPreview> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val lower = fileName.lowercase()
+            val existingFps = database.getExistingTransactionFingerprints()
+            when {
+                lower.endsWith(".pdf") -> {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: error("Could not open PDF file")
+                    val pdfResult = stream.use { PdfStatementParser.extractAndParse(appContext, it) }
+                    val dupes = pdfResult.parsedRows.map { row ->
+                        TransactionFingerprint.compute(targetAccountId, row.postedDate, row.amountCents, row.rawDescription)
+                    }.filter { it in existingFps }.toSet()
+                    PendingImportPreview(
+                        fileName = fileName,
+                        sourceType = ImportSourceType.PDF,
+                        rows = pdfResult.parsedRows,
+                        duplicateFingerprints = dupes,
+                        rawPdfText = pdfResult.extractedText,
+                    )
+                }
+                lower.endsWith(".xlsx") -> {
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: error("Could not open Excel file")
+                    val preview = stream.use { CsvExcelParser.parseXlsx(it) }
+                    val dupes = preview.parsedRows.map { row ->
+                        TransactionFingerprint.compute(targetAccountId, row.postedDate, row.amountCents, row.rawDescription)
+                    }.filter { it in existingFps }.toSet()
+                    PendingImportPreview(
+                        fileName = fileName,
+                        sourceType = ImportSourceType.XLSX,
+                        rows = preview.parsedRows,
+                        duplicateFingerprints = dupes,
+                        headers = preview.headers,
+                        rawTabularRows = preview.rawRows,
+                        columnMapping = preview.suggestedMapping,
+                    )
+                }
+                else -> {
+                    val text = appContext.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Could not open CSV file")
+                    val preview = CsvExcelParser.parseCsv(text)
+                    val dupes = preview.parsedRows.map { row ->
+                        TransactionFingerprint.compute(targetAccountId, row.postedDate, row.amountCents, row.rawDescription)
+                    }.filter { it in existingFps }.toSet()
+                    PendingImportPreview(
+                        fileName = fileName,
+                        sourceType = ImportSourceType.CSV,
+                        rows = preview.parsedRows,
+                        duplicateFingerprints = dupes,
+                        headers = preview.headers,
+                        rawTabularRows = preview.rawRows,
+                        columnMapping = preview.suggestedMapping,
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun reparsePdfWithOllama(
+        preview: PendingImportPreview,
+        targetAccountId: String,
+    ): Result<PendingImportPreview> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val rawText = preview.rawPdfText
+            ?: return@withContext Result.failure(IllegalStateException("No PDF text available"))
+        val current = _state.value
+        if (!current.isOllamaEnabled) {
+            return@withContext Result.failure(IllegalStateException("Enable local Ollama in Settings first"))
+        }
+        ollamaClient.parseMessyPdfText(current.ollamaUrl, current.ollamaModel, rawText).map { rows ->
+            val existingFps = database.getExistingTransactionFingerprints()
+            val dupes = rows.map { row ->
+                TransactionFingerprint.compute(targetAccountId, row.postedDate, row.amountCents, row.rawDescription)
+            }.filter { it in existingFps }.toSet()
+            preview.copy(rows = rows, duplicateFingerprints = dupes)
+        }
+    }
+
+    suspend fun commitImport(
+        preview: PendingImportPreview,
+        targetAccountId: String,
+        invertAmounts: Boolean = false,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val existingFps = database.getExistingTransactionFingerprints()
+            val userRules = database.getAllRules()
+            val batchId = "imp_${UUID.randomUUID().toString().take(8)}"
+            var dupes = 0
+
+            val toInsert = preview.rows.mapNotNull { row ->
+                val amt = if (invertAmounts) -row.amountCents else row.amountCents
+                val fp = TransactionFingerprint.compute(targetAccountId, row.postedDate, amt, row.rawDescription)
+                if (fp in existingFps) {
+                    dupes++
+                    return@mapNotNull null
+                }
+                val cat = RulesCategorizer.categorize(
+                    merchant = row.merchant,
+                    rawDescription = row.rawDescription,
+                    amountCents = amt,
+                    userRules = userRules,
+                    sourceCategoryHint = row.sourceCategoryHint,
+                )
+                Transaction(
+                    id = "tx_${UUID.randomUUID().toString().take(12)}",
+                    fingerprint = fp,
+                    accountId = targetAccountId,
+                    postedDate = row.postedDate,
+                    amountCents = amt,
+                    merchant = row.merchant,
+                    rawDescription = row.rawDescription,
+                    categoryId = cat.categoryId,
+                    isTransfer = cat.isTransfer,
+                    importBatchId = batchId,
+                )
+            }
+
+            val inserted = database.insertTransactions(toInsert)
+            database.insertImportBatch(
+                ImportBatch(
+                    id = batchId,
+                    fileName = preview.fileName,
+                    sourceType = preview.sourceType,
+                    importedAtEpochMs = System.currentTimeMillis(),
+                    rowCount = inserted,
+                    duplicateCount = dupes,
+                ),
+            )
+            refreshState()
+            "Imported $inserted transactions from ${preview.fileName} ($dupes duplicates skipped)."
+        }
+    }
+
+    // --- Categorization & Rules ---
+    suspend fun updateTransactionCategory(
+        tx: Transaction,
+        newCategoryId: String,
+        createMerchantRule: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val isTransfer = RulesCategorizer.isTransferCategory(newCategoryId)
+        database.updateTransactionCategory(tx.id, newCategoryId, isTransfer)
+        if (createMerchantRule && tx.merchant.isNotBlank()) {
+            val rule = CategoryRule(
+                id = "rule_${UUID.randomUUID().toString().take(8)}",
+                name = "Auto: ${tx.merchant}",
+                pattern = tx.merchant,
+                matchType = RuleMatchType.CONTAINS,
+                categoryId = newCategoryId,
+                priority = 100,
+                isBuiltIn = false,
+            )
+            database.upsertRule(rule)
+            // Also re-categorize matching uncategorized/other transactions from this merchant
+            database.getAllTransactions()
+                .filter { it.merchant.equals(tx.merchant, ignoreCase = true) }
+                .forEach { matching ->
+                    database.updateTransactionCategory(matching.id, newCategoryId, isTransfer)
+                }
+        }
+        refreshState()
+    }
+
+    suspend fun saveCustomRule(name: String, pattern: String, matchType: RuleMatchType, categoryId: String) =
+        withContext(Dispatchers.IO) {
+            val database = db ?: return@withContext
+            database.upsertRule(
+                CategoryRule(
+                    id = "rule_${UUID.randomUUID().toString().take(8)}",
+                    name = name.trim().ifBlank { pattern.trim() },
+                    pattern = pattern.trim(),
+                    matchType = matchType,
+                    categoryId = categoryId,
+                    priority = 100,
+                    isBuiltIn = false,
+                ),
+            )
+            refreshState()
+        }
+
+    suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {
+        db?.deleteRule(ruleId)
+        refreshState()
+    }
+
+    // --- Budgets ---
+    suspend fun saveBudget(categoryId: String, monthlyLimitCents: Long, alertThresholdPercent: Int = 80) =
+        withContext(Dispatchers.IO) {
+            val database = db ?: return@withContext
+            val existing = database.getAllBudgets().firstOrNull { it.categoryId == categoryId }
+            database.upsertBudget(
+                Budget(
+                    id = existing?.id ?: "budget_${UUID.randomUUID().toString().take(8)}",
+                    categoryId = categoryId,
+                    monthlyLimitCents = monthlyLimitCents,
+                    alertThresholdPercent = alertThresholdPercent,
+                ),
+            )
+            refreshState()
+        }
+
+    suspend fun deleteBudget(budgetId: String) = withContext(Dispatchers.IO) {
+        db?.deleteBudget(budgetId)
+        refreshState()
+    }
+
+    // --- Optional LAN Ollama ---
+    suspend fun saveOllamaSettings(enabled: Boolean, baseUrl: String, model: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+            runCatching {
+                if (enabled) {
+                    ollamaClient.validateLocalEndpoint(baseUrl).getOrThrow()
+                }
+                database.putSetting(VaultSettingsKeys.OLLAMA_ENABLED, enabled.toString())
+                database.putSetting(VaultSettingsKeys.OLLAMA_BASE_URL, baseUrl.trim())
+                database.putSetting(VaultSettingsKeys.OLLAMA_MODEL, model.trim().ifBlank { "llama3.2" })
+                refreshState()
+            }
+        }
+
+    suspend fun testOllamaConnection(baseUrl: String): Result<List<String>> =
+        ollamaClient.listModels(baseUrl)
+
+    suspend fun categorizeUncategorizedWithOllama(): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val current = _state.value
+        if (!current.isOllamaEnabled) {
+            return@withContext Result.failure(IllegalStateException("Enable local Ollama in Settings first"))
+        }
+        val uncategorized = current.transactions
+            .filter { it.categoryId == DefaultCategories.UNCATEGORIZED }
+            .take(20)
+        if (uncategorized.isEmpty()) {
+            return@withContext Result.success("All transactions are already categorized.")
+        }
+        var updated = 0
+        for (tx in uncategorized) {
+            val suggested = ollamaClient.suggestCategory(
+                baseUrl = current.ollamaUrl,
+                model = current.ollamaModel,
+                merchant = tx.merchant,
+                rawDescription = tx.rawDescription,
+                amountCents = tx.amountCents,
+                categories = current.categories,
+            ).getOrNull()
+            if (suggested != null && suggested != DefaultCategories.UNCATEGORIZED) {
+                database.updateTransactionCategory(tx.id, suggested, RulesCategorizer.isTransferCategory(suggested))
+                updated++
+            }
+        }
+        refreshState()
+        Result.success("Ollama categorized $updated of ${uncategorized.size} unknown transactions.")
+    }
+
+    // --- Encrypted Backup Export ---
+    suspend fun exportEncryptedBackup(destUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val dbFile: File = database.getDatabaseFile()
+            val out = appContext.contentResolver.openOutputStream(destUri)
+                ?: error("Could not open backup destination")
+            out.use { outputStream ->
+                dbFile.inputStream().use { inputStream ->
+                    inputStream.copyTo(outputStream)
+                }
+            }
+            "Encrypted vault backup saved (${dbFile.length() / 1024} KB)."
+        }
+    }
+}

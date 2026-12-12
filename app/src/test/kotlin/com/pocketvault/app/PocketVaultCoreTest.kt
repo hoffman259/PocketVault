@@ -1,0 +1,229 @@
+package com.pocketvault.app
+
+import com.pocketvault.app.data.categorizer.OllamaClient
+import com.pocketvault.app.data.categorizer.RulesCategorizer
+import com.pocketvault.app.data.importer.CsvExcelParser
+import com.pocketvault.app.data.importer.PdfStatementParser
+import com.pocketvault.app.data.importer.TransactionFingerprint
+import com.pocketvault.app.data.model.Account
+import com.pocketvault.app.data.model.AccountType
+import com.pocketvault.app.data.model.Budget
+import com.pocketvault.app.data.model.CategoryRule
+import com.pocketvault.app.data.model.DefaultCategories
+import com.pocketvault.app.data.model.RuleMatchType
+import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.data.sync.SimpleFinClient
+import com.pocketvault.app.domain.analytics.BudgetStatus
+import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
+import com.pocketvault.app.domain.analytics.IncreaseAlertType
+import com.pocketvault.app.domain.analytics.Timeframe
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class PocketVaultCoreTest {
+
+    @Test
+    fun simpleFinJsonParsesAccountsTransactionsAndHoldings() {
+        val sampleJson = """
+            {
+              "errors": [],
+              "accounts": [
+                {
+                  "org": {"name": "Vanguard", "domain": "vanguard.com"},
+                  "id": "vg-1",
+                  "name": "Individual Brokerage",
+                  "currency": "USD",
+                  "balance": "54200.50",
+                  "transactions": [
+                    {"id": "tx-1", "posted": 1735689600, "amount": "-84.32", "description": "WHOLE FOODS MARKET #104"},
+                    {"id": "tx-2", "posted": 1735776000, "amount": "-15.49", "description": "NETFLIX.COM", "pending": true}
+                  ],
+                  "holdings": [
+                    {"id": "h-1", "symbol": "VTI", "description": "Vanguard Total Stock ETF", "shares": "100.5", "cost_basis": "22000.00", "market_value": "28500.00"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val payload = SimpleFinClient().parseSyncJson(sampleJson)
+        assertEquals(1, payload.accounts.size)
+        assertEquals(AccountType.INVESTMENT, payload.accounts[0].type)
+        assertEquals(5_420_050L, payload.accounts[0].balanceCents)
+        // Pending tx is skipped
+        assertEquals(1, payload.transactions.size)
+        assertEquals(-8_432L, payload.transactions[0].amountCents)
+        assertEquals(1, payload.holdings.size)
+        assertEquals("VTI", payload.holdings[0].symbol)
+        assertEquals(2_850_000L, payload.holdings[0].marketValueCents)
+    }
+
+    @Test
+    fun csvParserHandlesQuotedFieldsAndSplitDebitCredit() {
+        val csv = """
+            Post Date,Description,Debit,Credit
+            01/15/2026,"WHOLE FOODS, INC #104",92.45,
+            01/16/2026,ADP PAYROLL DIRECT DEP,,3450.00
+        """.trimIndent()
+
+        val preview = CsvExcelParser.parseCsv(csv)
+        assertEquals(2, preview.parsedRows.size)
+        assertEquals(-9_245L, preview.parsedRows[0].amountCents)
+        assertEquals(LocalDate.of(2026, 1, 15), preview.parsedRows[0].postedDate)
+        assertEquals(345_000L, preview.parsedRows[1].amountCents)
+    }
+
+    @Test
+    fun xlsxParserExtractsMinimalWorkbook() {
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("xl/sharedStrings.xml"))
+            zos.write(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <si><t>Date</t></si>
+                  <si><t>Description</t></si>
+                  <si><t>Amount</t></si>
+                  <si><t>2026-02-10</t></si>
+                  <si><t>TRADER JOE'S</t></si>
+                </sst>
+                """.trimIndent().toByteArray(),
+            )
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+            zos.write(
+                """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData>
+                    <row r="1">
+                      <c r="A1" t="s"><v>0</v></c>
+                      <c r="B1" t="s"><v>1</v></c>
+                      <c r="C1" t="s"><v>2</v></c>
+                    </row>
+                    <row r="2">
+                      <c r="A2" t="s"><v>3</v></c>
+                      <c r="B2" t="s"><v>4</v></c>
+                      <c r="C2"><v>-64.20</v></c>
+                    </row>
+                  </sheetData>
+                </worksheet>
+                """.trimIndent().toByteArray(),
+            )
+            zos.closeEntry()
+        }
+
+        val preview = CsvExcelParser.parseXlsx(baos.toByteArray().inputStream())
+        assertEquals(1, preview.parsedRows.size)
+        assertEquals(LocalDate.of(2026, 2, 10), preview.parsedRows[0].postedDate)
+        assertEquals(-6_420L, preview.parsedRows[0].amountCents)
+    }
+
+    @Test
+    fun pdfStatementParserExtractsChargesAndSkipsSummaryLines() {
+        val rawPdfText = """
+            CHASE SAPPHIRE CARDMEMBER STATEMENT
+            Statement Period: 03/01/2026 - 03/31/2026
+            Previous Balance 1,240.00
+            New Balance 1,412.50
+            Credit Limit 15,000.00
+            03/04 WHOLE FOODS MARKET 112.40
+            03/07 NETFLIX.COM 22.99
+            03/12 PAYMENT THANK YOU - WEB -1,240.00
+            Mar 19 DELTA AIR LINES $389.00
+            Ending Balance 1,412.50
+        """.trimIndent()
+
+        val result = PdfStatementParser.parseStatementText(rawPdfText)
+        assertEquals(2026, result.detectedYear)
+        assertEquals(4, result.parsedRows.size)
+        // Credit card charges normalized to negative
+        assertEquals(-11_240L, result.parsedRows[0].amountCents)
+        assertEquals(-2_299L, result.parsedRows[1].amountCents)
+        assertEquals(-38_900L, result.parsedRows[3].amountCents)
+    }
+
+    @Test
+    fun rulesEnginePrioritizesUserRulesAndFlagsTransfers() {
+        val custom = listOf(
+            CategoryRule("u1", "Local Cafe", "blue bottle", RuleMatchType.CONTAINS, DefaultCategories.DINING, priority = 100),
+        )
+        val cafe = RulesCategorizer.categorize("Blue Bottle Coffee", "BLUE BOTTLE #4", -650L, custom)
+        assertEquals(DefaultCategories.DINING, cafe.categoryId)
+        assertFalse(cafe.isTransfer)
+
+        val ccPay = RulesCategorizer.categorize("Chase Card Payment", "CHASE CARD SERV AUTOPAY PAYMENT", -150_000L)
+        assertEquals(DefaultCategories.TRANSFERS, ccPay.categoryId)
+        assertTrue(ccPay.isTransfer)
+    }
+
+    @Test
+    fun analyticsDetectsCategoryCreepSubscriptionHikesAndExcludesTransfers() {
+        val ref = LocalDate.of(2026, 6, 20)
+        val txs = mutableListOf<Transaction>()
+        var id = 1
+        fun tx(date: LocalDate, cents: Long, merchant: String, cat: String, transfer: Boolean = false) {
+            txs += Transaction(
+                id = "t${id++}",
+                fingerprint = TransactionFingerprint.compute("a1", date, cents, merchant),
+                accountId = "a1",
+                postedDate = date,
+                amountCents = cents,
+                merchant = merchant,
+                rawDescription = merchant,
+                categoryId = cat,
+                isTransfer = transfer,
+            )
+        }
+
+        // 3 prior months: Netflix $15.49, Dining $200/mo, Income $5000/mo
+        for (m in listOf(3, 4, 5)) {
+            tx(LocalDate.of(2026, m, 1), 500_000L, "Employer Payroll", DefaultCategories.INCOME)
+            tx(LocalDate.of(2026, m, 4), -1_549L, "Netflix", DefaultCategories.SUBSCRIPTIONS)
+            tx(LocalDate.of(2026, m, 10), -20_000L, "Chipotle", DefaultCategories.DINING)
+            tx(LocalDate.of(2026, m, 15), -100_000L, "CC Payment", DefaultCategories.TRANSFERS, transfer = true)
+        }
+        // Current month (June): Netflix hiked to $22.99, Dining surged to $450
+        tx(LocalDate.of(2026, 6, 1), 500_000L, "Employer Payroll", DefaultCategories.INCOME)
+        tx(LocalDate.of(2026, 6, 4), -2_299L, "Netflix", DefaultCategories.SUBSCRIPTIONS)
+        tx(LocalDate.of(2026, 6, 10), -45_000L, "Chipotle", DefaultCategories.DINING)
+        tx(LocalDate.of(2026, 6, 15), -100_000L, "CC Payment", DefaultCategories.TRANSFERS, transfer = true)
+
+        val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(txs, DefaultCategories.all, ref)
+        assertTrue(alerts.any { it.type == IncreaseAlertType.SUBSCRIPTION_HIKE && it.title.contains("Netflix") })
+        assertTrue(alerts.any { it.type == IncreaseAlertType.CATEGORY_CREEP && it.categoryId == DefaultCategories.DINING })
+
+        val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(txs, DefaultCategories.all, 4, ref)
+        val june = cashFlow.last()
+        // Transfer of $1000 must NOT be counted as expense
+        assertEquals(500_000L, june.incomeCents)
+        assertEquals(47_299L, june.expenseCents)
+
+        val budgets = FinanceAnalyticsEngine.computeBudgetProgress(
+            budgets = listOf(Budget("b1", DefaultCategories.DINING, 30_000L, 80)),
+            transactions = txs,
+            categories = DefaultCategories.all,
+            referenceDate = ref,
+        )
+        assertEquals(BudgetStatus.OVER_BUDGET, budgets.first().status)
+
+        val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(txs, DefaultCategories.all, Timeframe.MONTHLY, ref)
+        assertEquals(47_299L, breakdown.totalSpendCents)
+    }
+
+    @Test
+    fun ollamaEndpointValidationBlocksPublicHttp() {
+        val client = OllamaClient()
+        assertTrue(client.validateLocalEndpoint("http://192.168.1.42:11434").isSuccess)
+        assertTrue(client.validateLocalEndpoint("http://localhost:11434").isSuccess)
+        assertTrue(client.validateLocalEndpoint("http://example.com:11434").isFailure)
+    }
+}

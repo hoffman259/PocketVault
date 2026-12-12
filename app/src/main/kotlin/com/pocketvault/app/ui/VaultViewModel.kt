@@ -1,0 +1,255 @@
+package com.pocketvault.app.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.pocketvault.app.PocketVaultApp
+import com.pocketvault.app.data.PendingImportPreview
+import com.pocketvault.app.data.VaultRepository
+import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.model.AccountType
+import com.pocketvault.app.data.model.RuleMatchType
+import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.domain.analytics.Timeframe
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class VaultViewModel(application: Application) : AndroidViewModel(application) {
+    val repository: VaultRepository = (application as PocketVaultApp).repository
+    val state: StateFlow<VaultState> = repository.state
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _pendingImport = MutableStateFlow<PendingImportPreview?>(null)
+    val pendingImport: StateFlow<PendingImportPreview?> = _pendingImport.asStateFlow()
+
+    private val _ollamaModels = MutableStateFlow<List<String>>(emptyList())
+    val ollamaModels: StateFlow<List<String>> = _ollamaModels.asStateFlow()
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun setupVault(passphrase: String, loadSample: Boolean, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.setupPassphrase(passphrase, loadSample)
+            _isBusy.value = false
+            res.onFailure { onError(it.message ?: "Failed to initialize vault") }
+        }
+    }
+
+    fun unlockWithPassphrase(passphrase: String, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val ok = repository.unlockWithPassphrase(passphrase)
+            _isBusy.value = false
+            if (!ok) onError("Incorrect passphrase")
+        }
+    }
+
+    fun unlockWithBiometrics(onError: (String) -> Unit) {
+        viewModelScope.launch {
+            val ok = repository.unlockWithBiometricKey()
+            if (!ok) onError("Could not unlock with biometrics. Use your passphrase.")
+        }
+    }
+
+    fun lockVault() = repository.lockVault()
+
+    fun toggleBiometrics(enable: Boolean) {
+        if (enable) {
+            val ok = repository.enableBiometricUnlock()
+            _statusMessage.value = if (ok) "Biometric unlock enabled" else "Unlock vault first"
+        } else {
+            repository.disableBiometricUnlock()
+            _statusMessage.value = "Biometric unlock disabled"
+        }
+    }
+
+    fun selectTimeframe(timeframe: Timeframe) {
+        viewModelScope.launch { repository.setTimeframe(timeframe) }
+    }
+
+    fun loadSampleData() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.loadSampleData()
+            _isBusy.value = false
+            _statusMessage.value = "6 months of sample data loaded."
+        }
+    }
+
+    fun clearSampleData() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.clearSampleData()
+            _isBusy.value = false
+            _statusMessage.value = "Sample data cleared."
+        }
+    }
+
+    fun connectSimpleFin(setupToken: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.connectSimpleFin(setupToken)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "SimpleFIN Bridge connected! Tap Sync Now to fetch accounts."
+            }.onFailure {
+                _statusMessage.value = "SimpleFIN error: ${it.message}"
+            }
+        }
+    }
+
+    fun syncSimpleFin() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.syncSimpleFin()
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Sync failed: ${it.message}" }
+        }
+    }
+
+    fun disconnectSimpleFin() {
+        viewModelScope.launch {
+            repository.disconnectSimpleFin()
+            _statusMessage.value = "SimpleFIN disconnected."
+        }
+    }
+
+    fun addManualAccount(name: String, institution: String, type: AccountType, balanceCents: Long) {
+        viewModelScope.launch {
+            repository.addManualAccount(name, institution, type, balanceCents)
+            _statusMessage.value = "Account '$name' added."
+        }
+    }
+
+    fun previewImport(uri: Uri, fileName: String, accountId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.previewImportFile(uri, fileName, accountId)
+            _isBusy.value = false
+            res.onSuccess { _pendingImport.value = it }
+                .onFailure { _statusMessage.value = "Import preview failed: ${it.message}" }
+        }
+    }
+
+    fun reparsePendingPdfWithOllama(accountId: String) {
+        val current = _pendingImport.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.reparsePdfWithOllama(current, accountId)
+            _isBusy.value = false
+            res.onSuccess {
+                _pendingImport.value = it
+                _statusMessage.value = "Ollama extracted ${it.rows.size} transactions."
+            }.onFailure {
+                _statusMessage.value = "Ollama parse failed: ${it.message}"
+            }
+        }
+    }
+
+    fun commitPendingImport(accountId: String, invertAmounts: Boolean) {
+        val preview = _pendingImport.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.commitImport(preview, accountId, invertAmounts)
+            _isBusy.value = false
+            _pendingImport.value = null
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Import failed: ${it.message}" }
+        }
+    }
+
+    fun dismissImportPreview() {
+        _pendingImport.value = null
+    }
+
+    fun recategorizeTransaction(tx: Transaction, newCategoryId: String, createRule: Boolean) {
+        viewModelScope.launch {
+            repository.updateTransactionCategory(tx, newCategoryId, createRule)
+            _statusMessage.value = if (createRule) {
+                "Updated & saved rule for ${tx.merchant}"
+            } else {
+                "Category updated"
+            }
+        }
+    }
+
+    fun addCustomRule(name: String, pattern: String, matchType: RuleMatchType, categoryId: String) {
+        viewModelScope.launch {
+            repository.saveCustomRule(name, pattern, matchType, categoryId)
+            _statusMessage.value = "Rule '$name' saved."
+        }
+    }
+
+    fun deleteCustomRule(ruleId: String) {
+        viewModelScope.launch { repository.deleteCustomRule(ruleId) }
+    }
+
+    fun saveBudget(categoryId: String, monthlyLimitCents: Long, alertPercent: Int) {
+        viewModelScope.launch {
+            repository.saveBudget(categoryId, monthlyLimitCents, alertPercent)
+            _statusMessage.value = "Budget saved."
+        }
+    }
+
+    fun deleteBudget(budgetId: String) {
+        viewModelScope.launch { repository.deleteBudget(budgetId) }
+    }
+
+    fun saveOllamaSettings(enabled: Boolean, baseUrl: String, model: String) {
+        viewModelScope.launch {
+            val res = repository.saveOllamaSettings(enabled, baseUrl, model)
+            res.onSuccess { _statusMessage.value = "Local AI settings saved." }
+                .onFailure { _statusMessage.value = it.message }
+        }
+    }
+
+    fun testOllama(baseUrl: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.testOllamaConnection(baseUrl)
+            _isBusy.value = false
+            res.onSuccess { models ->
+                _ollamaModels.value = models
+                _statusMessage.value = if (models.isEmpty()) {
+                    "Connected to Ollama, but no models installed."
+                } else {
+                    "Connected! Found ${models.size} local model(s)."
+                }
+            }.onFailure {
+                _statusMessage.value = "Cannot reach Ollama: ${it.message}"
+            }
+        }
+    }
+
+    fun runOllamaCategorizer() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.categorizeUncategorizedWithOllama()
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = it.message }
+        }
+    }
+
+    fun exportEncryptedBackup(destUri: Uri) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.exportEncryptedBackup(destUri)
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Backup failed: ${it.message}" }
+        }
+    }
+}
