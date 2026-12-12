@@ -228,6 +228,29 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun accountTypeInferenceHandlesSavor529And401k() {
+        assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
+        assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))
+        assertEquals(AccountType.RETIREMENT, SimpleFinClient.inferAccountType("Savings Plan", "ADP", false))
+        assertEquals(AccountType.RETIREMENT, SimpleFinClient.inferAccountType("Employer Plan", "Alight", false))
+    }
+
+    @Test
+    fun accountExtractsLastFourDigitsCleanly() {
+        val a1 = Account("1", null, "360 Checking (...4821)", "Capital One", AccountType.CHECKING, 0L)
+        assertEquals("4821", a1.lastFour)
+        assertEquals("Capital One ••••4821", a1.shortAccountLabel)
+
+        val a2 = Account("2", null, "Individual Brokerage - 9012", "Charles Schwab", AccountType.INVESTMENT, 0L)
+        assertEquals("9012", a2.lastFour)
+        assertEquals("Charles Schwab ••••9012", a2.shortAccountLabel)
+
+        val a3 = Account("3", null, "401k Plan", "Alight", AccountType.RETIREMENT, 0L)
+        assertEquals(null, a3.lastFour)
+        assertEquals("Alight • 401k Plan", a3.shortAccountLabel)
+    }
+
+    @Test
     fun appUpdaterComparesSemverTagsAccurately() {
         assertTrue(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.1.0", "1.0.0"))
         assertTrue(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.2.0", "1.1.0"))

@@ -56,6 +56,9 @@ data class IncreasingSpendAlert(
     val deltaCents: Long,
     val percentIncrease: Double,
     val categoryId: String? = null,
+    val accountLabel: String? = null,
+    val rawDescription: String? = null,
+    val transactionId: String? = null,
 )
 
 data class MonthlyCashFlow(
@@ -182,8 +185,10 @@ object FinanceAnalyticsEngine {
         transactions: List<Transaction>,
         categories: List<Category>,
         referenceDate: LocalDate = LocalDate.now(),
+        accounts: List<Account> = emptyList(),
     ): List<IncreasingSpendAlert> {
         val catMap = categories.associateBy { it.id }
+        val accountMap = accounts.associateBy { it.id }
         val expenses = transactions.filter { tx ->
             !tx.isTransfer &&
                 tx.amountCents < 0L &&
@@ -200,9 +205,8 @@ object FinanceAnalyticsEngine {
         val byCategoryAndMonth = expenses.groupBy { it.categoryId }
         for ((catId, catTxs) in byCategoryAndMonth) {
             val cat = catMap[catId] ?: continue
-            val currentSpend = catTxs
-                .filter { YearMonth.from(it.postedDate) == currentMonth }
-                .sumOf { abs(it.amountCents) }
+            val currentMonthTxs = catTxs.filter { YearMonth.from(it.postedDate) == currentMonth }
+            val currentSpend = currentMonthTxs.sumOf { abs(it.amountCents) }
 
             val priorMonthTotals = catTxs
                 .filter { YearMonth.from(it.postedDate) in baselineMonths }
@@ -216,6 +220,10 @@ object FinanceAnalyticsEngine {
                 if (avgPrior > 0L && delta >= 2_500L) { // at least +$25 increase
                     val pct = (delta.toDouble() / avgPrior) * 100.0
                     if (pct >= 15.0) {
+                        val topAccountId = currentMonthTxs
+                            .groupBy { it.accountId }
+                            .maxByOrNull { (_, txs) -> txs.sumOf { abs(it.amountCents) } }
+                            ?.key
                         alerts += IncreasingSpendAlert(
                             id = "creep_$catId",
                             type = IncreaseAlertType.CATEGORY_CREEP,
@@ -226,6 +234,7 @@ object FinanceAnalyticsEngine {
                             deltaCents = delta,
                             percentIncrease = pct,
                             categoryId = catId,
+                            accountLabel = topAccountId?.let { accountMap[it]?.shortAccountLabel },
                         )
                     }
                 }
@@ -237,7 +246,6 @@ object FinanceAnalyticsEngine {
         for ((key, mTxs) in byMerchantKey) {
             if (key.isEmpty()) continue
             val sortedByDate = mTxs.sortedBy { it.postedDate }
-            // Look for merchants billed at most once per month across >= 3 distinct months
             val distinctMonths = sortedByDate.map { YearMonth.from(it.postedDate) }.distinct()
             if (distinctMonths.size < 3 || sortedByDate.size > distinctMonths.size + 1) continue
 
@@ -246,7 +254,6 @@ object FinanceAnalyticsEngine {
             val priorAmounts = sortedByDate.dropLast(1).takeLast(4).map { abs(it.amountCents) }
             if (priorAmounts.isEmpty()) continue
 
-            // Check that prior bills were consistent (within 10% of each other)
             val priorMedian = priorAmounts.sorted()[priorAmounts.size / 2]
             val priorConsistent = priorAmounts.all { amt ->
                 priorMedian > 0 && abs(amt - priorMedian).toDouble() / priorMedian <= 0.12
@@ -254,7 +261,7 @@ object FinanceAnalyticsEngine {
             if (priorConsistent && latestAmount > priorMedian) {
                 val delta = latestAmount - priorMedian
                 val pct = (delta.toDouble() / priorMedian) * 100.0
-                if (delta >= 150L && pct >= 5.0) { // at least +$1.50 and +5%
+                if (delta >= 150L && pct >= 5.0) {
                     alerts += IncreasingSpendAlert(
                         id = "hike_$key",
                         type = IncreaseAlertType.SUBSCRIPTION_HIKE,
@@ -265,6 +272,9 @@ object FinanceAnalyticsEngine {
                         deltaCents = delta,
                         percentIncrease = pct,
                         categoryId = latest.categoryId,
+                        accountLabel = accountMap[latest.accountId]?.shortAccountLabel,
+                        rawDescription = latest.rawDescription,
+                        transactionId = latest.id,
                     )
                 }
             }
@@ -278,7 +288,7 @@ object FinanceAnalyticsEngine {
             val mean = amounts.average()
             val variance = amounts.map { (it - mean) * (it - mean) }.average()
             val stdDev = sqrt(variance)
-            val threshold = maxOf(mean * 2.2, mean + 2.0 * stdDev, 10_000.0) // at least $100
+            val threshold = maxOf(mean * 2.2, mean + 2.0 * stdDev, 10_000.0)
 
             val outlier = catTxs
                 .filter { !it.postedDate.isBefore(recentCutoff) && abs(it.amountCents) >= threshold }
@@ -298,6 +308,9 @@ object FinanceAnalyticsEngine {
                     deltaCents = amt - meanLong,
                     percentIncrease = pct,
                     categoryId = catId,
+                    accountLabel = accountMap[outlier.accountId]?.shortAccountLabel,
+                    rawDescription = outlier.rawDescription,
+                    transactionId = outlier.id,
                 )
             }
         }

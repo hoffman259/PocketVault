@@ -400,10 +400,12 @@ fun VaultHubScreen(
 
         // 7. Custom Rules List
         if (state.userRules.isNotEmpty()) {
+            val catMap = state.categories.associateBy { it.id }
             item {
-                Text("Your Custom Categorization Rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Remembered Auto-Categorization Rules (${state.userRules.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             items(state.userRules, key = { it.id }) { rule ->
+                val catName = catMap[rule.categoryId]?.name ?: "Unknown"
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -413,9 +415,9 @@ fun VaultHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(rule.name, fontWeight = FontWeight.Medium)
+                            Text("\"${rule.pattern}\" → $catName", fontWeight = FontWeight.Medium)
                             Text(
-                                "${rule.matchType.name}: \"${rule.pattern}\"",
+                                "Auto-applied to matching current & future charges",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -212,7 +212,18 @@ class VaultRepository(private val appContext: Context) {
 
     suspend fun refreshState() = withContext(Dispatchers.IO) {
         val database = db ?: return@withContext
-        val accounts = database.getAllAccounts()
+        // Automatically fix misclassified credit cards (e.g. Capital One Savor) already stored in DB
+        val rawAccounts = database.getAllAccounts()
+        val accounts = rawAccounts.map { acct ->
+            val inferred = SimpleFinClient.inferAccountType(acct.name, acct.institution, hasHoldings = false)
+            if (acct.type == AccountType.CHECKING && inferred == AccountType.CREDIT_CARD) {
+                val fixed = acct.copy(type = AccountType.CREDIT_CARD)
+                database.upsertAccount(fixed)
+                fixed
+            } else {
+                acct
+            }
+        }
         val categories = database.getAllCategories()
         val transactions = database.getAllTransactions()
         val holdings = database.getAllHoldings()
@@ -224,9 +235,17 @@ class VaultRepository(private val appContext: Context) {
         val tf = _state.value.selectedTimeframe
         val today = LocalDate.now()
 
+        val dismissedIds = settings[VaultSettingsKeys.DISMISSED_ALERT_IDS]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+
         val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today)
-        val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today)
-        val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 6, today)
+        val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today, accounts)
+            .filterNot { it.id in dismissedIds }
+        val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today)
         val budgetProgress = FinanceAnalyticsEngine.computeBudgetProgress(budgets, transactions, categories, today)
         val portfolio = FinanceAnalyticsEngine.computePortfolioSummary(accounts, holdings, snapshots)
 
@@ -526,24 +545,34 @@ class VaultRepository(private val appContext: Context) {
         tx: Transaction,
         newCategoryId: String,
         createMerchantRule: Boolean,
+        customPattern: String? = null,
     ) = withContext(Dispatchers.IO) {
         val database = db ?: return@withContext
         val isTransfer = RulesCategorizer.isTransferCategory(newCategoryId)
         database.updateTransactionCategory(tx.id, newCategoryId, isTransfer)
-        if (createMerchantRule && tx.merchant.isNotBlank()) {
+        val pattern = customPattern?.trim()?.takeIf { it.isNotEmpty() } ?: tx.merchant.trim()
+        if (createMerchantRule && pattern.isNotEmpty()) {
+            // Replace any existing user rule with the same pattern so there are no conflicting duplicates
+            database.getAllRules()
+                .filter { !it.isBuiltIn && it.pattern.equals(pattern, ignoreCase = true) }
+                .forEach { database.deleteRule(it.id) }
+
             val rule = CategoryRule(
                 id = "rule_${UUID.randomUUID().toString().take(8)}",
-                name = "Auto: ${tx.merchant}",
-                pattern = tx.merchant,
+                name = "Auto: $pattern",
+                pattern = pattern,
                 matchType = RuleMatchType.CONTAINS,
                 categoryId = newCategoryId,
                 priority = 100,
                 isBuiltIn = false,
             )
             database.upsertRule(rule)
-            // Also re-categorize matching uncategorized/other transactions from this merchant
+            // Re-categorize all existing matching transactions (merchant or raw description)
             database.getAllTransactions()
-                .filter { it.merchant.equals(tx.merchant, ignoreCase = true) }
+                .filter { existing ->
+                    existing.merchant.contains(pattern, ignoreCase = true) ||
+                        existing.rawDescription.contains(pattern, ignoreCase = true)
+                }
                 .forEach { matching ->
                     database.updateTransactionCategory(matching.id, newCategoryId, isTransfer)
                 }
@@ -570,6 +599,48 @@ class VaultRepository(private val appContext: Context) {
 
     suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {
         db?.deleteRule(ruleId)
+        refreshState()
+    }
+
+    suspend fun dismissAlert(alertId: String) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val existing = database.getSetting(VaultSettingsKeys.DISMISSED_ALERT_IDS)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        existing.add(alertId)
+        database.putSetting(VaultSettingsKeys.DISMISSED_ALERT_IDS, existing.joinToString(","))
+        refreshState()
+    }
+
+    suspend fun dismissAllAlerts() = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val existing = database.getSetting(VaultSettingsKeys.DISMISSED_ALERT_IDS)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        _state.value.increasingAlerts.forEach { existing.add(it.id) }
+        database.putSetting(VaultSettingsKeys.DISMISSED_ALERT_IDS, existing.joinToString(","))
+        refreshState()
+    }
+
+    suspend fun restoreDismissedAlerts() = withContext(Dispatchers.IO) {
+        db?.removeSetting(VaultSettingsKeys.DISMISSED_ALERT_IDS)
+        refreshState()
+    }
+
+    suspend fun saveAccountLayout(
+        orderedAccountIds: List<String>,
+        groupOverrides: Map<String, String>,
+    ) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        database.putSetting(VaultSettingsKeys.ACCOUNT_SORT_ORDER, orderedAccountIds.joinToString(","))
+        val encodedGroups = groupOverrides.entries.joinToString(";") { (k, v) -> "$k=$v" }
+        database.putSetting(VaultSettingsKeys.ACCOUNT_GROUP_OVERRIDES, encodedGroups)
         refreshState()
     }
 

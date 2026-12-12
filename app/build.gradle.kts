@@ -22,8 +22,8 @@ android {
     applicationId = "com.pocketvault.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 7
-    versionName = "1.2.5"
+    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 8
+    versionName = "1.3.0"
   }
 
   signingConfigs {

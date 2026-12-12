@@ -200,7 +200,11 @@ fun CashFlowBarChart(
 ) {
     if (months.isEmpty()) return
     val maxVal = months.maxOf { maxOf(it.incomeCents, it.expenseCents) }.coerceAtLeast(1L).toFloat()
-    val monthFmt = DateTimeFormatter.ofPattern("MMM")
+    val monthFmt = if (months.size > 7) {
+        DateTimeFormatter.ofPattern("MMMMM") // Compact single-letter month for 12-month view (J, F, M...)
+    } else {
+        DateTimeFormatter.ofPattern("MMM")
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -218,8 +222,8 @@ fun CashFlowBarChart(
                 .padding(horizontal = 4.dp),
         ) {
             val groupWidth = size.width / months.size
-            val barWidth = (groupWidth * 0.30f).coerceAtMost(22.dp.toPx())
-            val gap = 4.dp.toPx()
+            val barWidth = (groupWidth * 0.32f).coerceAtMost(18.dp.toPx())
+            val gap = (if (months.size > 7) 2.dp else 4.dp).toPx()
 
             months.forEachIndexed { idx, m ->
                 val centerX = idx * groupWidth + groupWidth / 2f
@@ -230,13 +234,13 @@ fun CashFlowBarChart(
                     color = PositiveGreen,
                     topLeft = Offset(centerX - barWidth - gap / 2f, size.height - incH),
                     size = Size(barWidth, incH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                 )
                 drawRoundRect(
                     color = CoralAlert.copy(alpha = 0.85f),
                     topLeft = Offset(centerX + gap / 2f, size.height - expH),
                     size = Size(barWidth, expH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
                 )
             }
         }

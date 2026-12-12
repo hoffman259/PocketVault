@@ -50,7 +50,23 @@ data class Account(
     val currency: String = "USD",
     val lastSyncedEpochMs: Long? = null,
     val isSample: Boolean = false,
-)
+) {
+    /** Extracts masked last-4 account digits from the institution account name when present. */
+    val lastFour: String?
+        get() {
+            val tagged = Regex("(?:\\.\\.\\.|x|\\*|#|ending\\s+in\\s+|-\\s*|\\()\\s*(\\d{4})\\b", RegexOption.IGNORE_CASE)
+                .find(name)
+            val fallback = Regex("\\b(\\d{4})\\b").findAll(name).lastOrNull()
+            return (tagged ?: fallback)?.groupValues?.getOrNull(1)
+        }
+
+    val shortAccountLabel: String
+        get() = if (lastFour != null) {
+            "$institution ••••$lastFour"
+        } else {
+            "$institution • $name"
+        }
+}
 
 data class Transaction(
     val id: String,
@@ -137,6 +153,9 @@ object VaultSettingsKeys {
     const val BIOMETRIC_ENABLED = "biometric_enabled"
     const val GITHUB_UPDATE_REPO = "github_update_repo"
     const val GITHUB_UPDATE_TOKEN = "github_update_token"
+    const val DISMISSED_ALERT_IDS = "dismissed_alert_ids"
+    const val ACCOUNT_SORT_ORDER = "account_sort_order"
+    const val ACCOUNT_GROUP_OVERRIDES = "account_group_overrides"
 }
 
 object DefaultCategories {

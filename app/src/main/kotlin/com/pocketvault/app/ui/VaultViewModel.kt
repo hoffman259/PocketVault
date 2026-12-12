@@ -230,11 +230,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _pendingImport.value = null
     }
 
-    fun recategorizeTransaction(tx: Transaction, newCategoryId: String, createRule: Boolean) {
+    fun recategorizeTransaction(
+        tx: Transaction,
+        newCategoryId: String,
+        createRule: Boolean,
+        customPattern: String? = null,
+    ) {
         viewModelScope.launch {
-            repository.updateTransactionCategory(tx, newCategoryId, createRule)
+            repository.updateTransactionCategory(tx, newCategoryId, createRule, customPattern)
+            val label = customPattern?.trim()?.takeIf { it.isNotEmpty() } ?: tx.merchant
             _statusMessage.value = if (createRule) {
-                "Updated & saved rule for ${tx.merchant}"
+                "Saved & remembered for future '$label' charges"
             } else {
                 "Category updated"
             }
@@ -250,6 +256,33 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteCustomRule(ruleId: String) {
         viewModelScope.launch { repository.deleteCustomRule(ruleId) }
+    }
+
+    fun dismissAlert(alertId: String) {
+        viewModelScope.launch {
+            repository.dismissAlert(alertId)
+            _statusMessage.value = "Alert cleared."
+        }
+    }
+
+    fun dismissAllAlerts() {
+        viewModelScope.launch {
+            repository.dismissAllAlerts()
+            _statusMessage.value = "All alerts cleared."
+        }
+    }
+
+    fun restoreDismissedAlerts() {
+        viewModelScope.launch {
+            repository.restoreDismissedAlerts()
+            _statusMessage.value = "Cleared alerts restored."
+        }
+    }
+
+    fun saveAccountLayout(orderedIds: List<String>, groupOverrides: Map<String, String>) {
+        viewModelScope.launch {
+            repository.saveAccountLayout(orderedIds, groupOverrides)
+        }
     }
 
     fun saveBudget(categoryId: String, monthlyLimitCents: Long, alertPercent: Int) {

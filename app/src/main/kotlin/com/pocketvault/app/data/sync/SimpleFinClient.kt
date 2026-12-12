@@ -260,16 +260,22 @@ class SimpleFinClient(
         }
 
         fun inferAccountType(name: String, institution: String, hasHoldings: Boolean): AccountType {
+            val nameLower = name.lowercase()
             val combined = "$name $institution".lowercase()
             return when {
-                combined.contains("401k") || combined.contains("ira") || combined.contains("roth") ||
-                    combined.contains("retirement") -> AccountType.RETIREMENT
-                hasHoldings || combined.contains("brokerage") || combined.contains("invest") ||
-                    combined.contains("vanguard") || combined.contains("fidelity") ||
-                    combined.contains("schwab") -> AccountType.INVESTMENT
-                combined.contains("credit") || combined.contains("visa") || combined.contains("mastercard") ||
-                    combined.contains("amex") || combined.contains("sapphire") ||
-                    combined.contains("card") -> AccountType.CREDIT_CARD
+                nameLower.contains("savor") || nameLower.contains("quicksilver") ||
+                    nameLower.contains("venture") || nameLower.contains("sapphire") ||
+                    nameLower.contains("freedom") || nameLower.contains("credit") ||
+                    nameLower.contains("visa") || nameLower.contains("mastercard") ||
+                    nameLower.contains("amex") || nameLower.contains("discover") ||
+                    nameLower.contains("card") -> AccountType.CREDIT_CARD
+                combined.contains("401k") || combined.contains("401(k)") ||
+                    combined.contains("403b") || combined.contains("ira") ||
+                    combined.contains("roth") || combined.contains("retirement") ||
+                    combined.contains("adp") || combined.contains("alight") -> AccountType.RETIREMENT
+                hasHoldings || combined.contains("529") || combined.contains("brokerage") ||
+                    combined.contains("invest") || combined.contains("vanguard") ||
+                    combined.contains("fidelity") || combined.contains("schwab") -> AccountType.INVESTMENT
                 combined.contains("mortgage") || combined.contains("loan") ||
                     combined.contains("auto ") -> AccountType.LOAN
                 combined.contains("saving") || combined.contains("money market") ||

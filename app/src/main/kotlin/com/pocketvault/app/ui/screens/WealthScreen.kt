@@ -16,12 +16,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.pocketvault.app.data.model.VaultSettingsKeys
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +41,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.model.Account
+import com.pocketvault.app.data.model.AccountType
 import com.pocketvault.app.ui.components.CashFlowBarChart
 import com.pocketvault.app.ui.components.DonutChart
 import com.pocketvault.app.ui.components.DonutSlice
@@ -36,6 +50,7 @@ import com.pocketvault.app.ui.components.MoneyFormat
 import com.pocketvault.app.ui.components.NetWorthLineChart
 import com.pocketvault.app.ui.theme.CoralAlert
 import com.pocketvault.app.ui.theme.PositiveGreen
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 private val allocationPalette = listOf(
@@ -46,9 +61,152 @@ private val allocationPalette = listOf(
     Color(0xFF455A64),
 )
 
+private fun isCapitalOneSavings(acct: Account): Boolean {
+    val inst = acct.institution.lowercase()
+    val name = acct.name.lowercase()
+    return inst.contains("capital one") && (acct.type == AccountType.SAVINGS || name.contains("saving"))
+}
+
+private fun is529Account(acct: Account): Boolean =
+    acct.name.lowercase().contains("529")
+
+private fun is401kAccount(acct: Account): Boolean {
+    val combined = "${acct.name} ${acct.institution}".lowercase()
+    return combined.contains("401k") || combined.contains("401(k)") ||
+        combined.contains("adp") || combined.contains("alight")
+}
+
+private const val GROUP_CHECKING_SAVINGS = "CHECKING_SAVINGS"
+private const val GROUP_INVESTMENTS = "INVESTMENTS"
+
+private fun parseGroupOverrides(raw: String?): Map<String, String> =
+    raw?.split(";")
+        ?.mapNotNull { entry ->
+            val parts = entry.split("=")
+            if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                parts[0].trim() to parts[1].trim()
+            } else {
+                null
+            }
+        }
+        ?.toMap()
+        ?: emptyMap()
+
+private fun parseSortOrder(raw: String?): List<String> =
+    raw?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+
+private fun partitionAndSortAccounts(
+    accounts: List<Account>,
+    settings: Map<String, String>,
+): Pair<List<Account>, List<Account>> {
+    val overrides = parseGroupOverrides(settings[VaultSettingsKeys.ACCOUNT_GROUP_OVERRIDES])
+    val savedOrder = parseSortOrder(settings[VaultSettingsKeys.ACCOUNT_SORT_ORDER])
+    val orderIndex = savedOrder.withIndex().associate { (i, id) -> id to i }
+
+    fun defaultGroup(acct: Account): String = when {
+        isCapitalOneSavings(acct) -> GROUP_INVESTMENTS
+        acct.type.isInvestment -> GROUP_INVESTMENTS
+        else -> GROUP_CHECKING_SAVINGS
+    }
+
+    val checkingRaw = accounts.filter { (overrides[it.id] ?: defaultGroup(it)) == GROUP_CHECKING_SAVINGS }
+    val investRaw = accounts.filter { (overrides[it.id] ?: defaultGroup(it)) == GROUP_INVESTMENTS }
+
+    fun sortChecking(list: List<Account>): List<Account> =
+        list.sortedWith(
+            compareBy<Account> { orderIndex[it.id] ?: Int.MAX_VALUE }
+                .thenBy { acct ->
+                    when {
+                        acct.name.lowercase().contains("savor") -> 0
+                        acct.type == AccountType.CREDIT_CARD -> 1
+                        acct.type == AccountType.CHECKING -> 2
+                        acct.type == AccountType.SAVINGS -> 3
+                        else -> 4
+                    }
+                }
+                .thenBy { it.name },
+        )
+
+    fun sortInvestments(list: List<Account>): List<Account> {
+        if (list.any { it.id in orderIndex }) {
+            return list.sortedWith(
+                compareBy<Account> { orderIndex[it.id] ?: Int.MAX_VALUE }.thenBy { it.name },
+            )
+        }
+        val capOneSav = list.filter { isCapitalOneSavings(it) }
+        val nonCapSav = list.filterNot { isCapitalOneSavings(it) }
+        val plan401ks = nonCapSav.filter { is401kAccount(it) }.sortedBy { it.name }
+        val plan529s = nonCapSav.filter { is529Account(it) && !is401kAccount(it) }.sortedBy { it.name }
+        val others = nonCapSav.filter { !is401kAccount(it) && !is529Account(it) }.sortedBy { it.name }
+        val result = mutableListOf<Account>()
+        result.addAll(plan401ks)
+        result.addAll(others)
+        if (capOneSav.isNotEmpty()) {
+            result.addAll(3.coerceAtMost(result.size), capOneSav)
+        }
+        result.addAll(plan529s)
+        return result
+    }
+
+    return sortChecking(checkingRaw) to sortInvestments(investRaw)
+}
+
 @Composable
-fun WealthScreen(state: VaultState) {
+fun WealthScreen(
+    state: VaultState,
+    onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit = { _, _ -> },
+) {
     val portfolio = state.portfolio
+    var editAccountsMode by remember { mutableStateOf(false) }
+    val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val (checkingAndSavingsAccounts, investmentAccounts) = remember(state.accounts, state.settings) {
+        partitionAndSortAccounts(state.accounts, state.settings)
+    }
+
+    fun persistLayout(newChecking: List<Account>, newInvest: List<Account>) {
+        val orderedIds = (newChecking + newInvest).map { it.id }
+        val groups = buildMap {
+            newChecking.forEach { put(it.id, GROUP_CHECKING_SAVINGS) }
+            newInvest.forEach { put(it.id, GROUP_INVESTMENTS) }
+        }
+        onSaveAccountLayout(orderedIds, groups)
+    }
+
+    fun moveWithinGroup(isInvestmentGroup: Boolean, index: Int, delta: Int) {
+        val targetIdx = index + delta
+        if (isInvestmentGroup) {
+            if (targetIdx !in investmentAccounts.indices) return
+            val mutable = investmentAccounts.toMutableList()
+            val item = mutable.removeAt(index)
+            mutable.add(targetIdx, item)
+            persistLayout(checkingAndSavingsAccounts, mutable)
+        } else {
+            if (targetIdx !in checkingAndSavingsAccounts.indices) return
+            val mutable = checkingAndSavingsAccounts.toMutableList()
+            val item = mutable.removeAt(index)
+            mutable.add(targetIdx, item)
+            persistLayout(mutable, investmentAccounts)
+        }
+    }
+
+    fun toggleAccountGroup(acct: Account, currentlyInInvestments: Boolean) {
+        if (currentlyInInvestments) {
+            persistLayout(
+                checkingAndSavingsAccounts + acct,
+                investmentAccounts.filterNot { it.id == acct.id },
+            )
+        } else {
+            persistLayout(
+                checkingAndSavingsAccounts.filterNot { it.id == acct.id },
+                investmentAccounts + acct,
+            )
+        }
+    }
+    val trackingSinceText = remember(portfolio.netWorthHistory) {
+        portfolio.netWorthHistory.firstOrNull()?.date?.let { firstDate ->
+            "Since ${firstDate.format(DateTimeFormatter.ofPattern("MMM d, yyyy"))}"
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -70,7 +228,20 @@ fun WealthScreen(state: VaultState) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Net Worth Over Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Net Worth Over Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        if (trackingSinceText != null) {
+                            Text(
+                                text = trackingSinceText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = MoneyFormat.format(portfolio.netWorthCents, wholeDollars = true),
@@ -91,7 +262,7 @@ fun WealthScreen(state: VaultState) {
             }
         }
 
-        // 6-Month Cash Flow & Savings Rate
+        // 12-Month Cash Flow & Savings Rate
         if (state.cashFlow.isNotEmpty()) {
             item {
                 Card(
@@ -99,7 +270,7 @@ fun WealthScreen(state: VaultState) {
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("6-Month Cash Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("12-Month Cash Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
                         CashFlowBarChart(months = state.cashFlow)
                         Spacer(Modifier.height(10.dp))
@@ -174,40 +345,91 @@ fun WealthScreen(state: VaultState) {
             }
         }
 
-        // Accounts Summary
+        // Grouped Accounts Summary: Checking & Savings -> Divider -> Investments (with Reorder & Group Swap)
         if (state.accounts.isNotEmpty()) {
-            item {
-                Text("Accounts", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        state.accounts.forEachIndexed { idx, acct ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(acct.name, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        "${acct.institution} • ${acct.type.label}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Text(
-                                    text = MoneyFormat.format(acct.balanceCents),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (acct.balanceCents < 0) CoralAlert else MaterialTheme.colorScheme.onSurface,
-                                )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Accounts",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            TextButton(onClick = { editAccountsMode = !editAccountsMode }) {
+                                Text(if (editAccountsMode) "Done" else "Reorder")
                             }
-                            if (idx < state.accounts.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        }
+                        if (editAccountsMode) {
+                            Text(
+                                text = "Use arrows to move up/down, or ⇅ to move between Checking & Savings and Investments.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+
+                        if (checkingAndSavingsAccounts.isNotEmpty()) {
+                            Text(
+                                text = "Checking & Savings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                            checkingAndSavingsAccounts.forEachIndexed { idx, acct ->
+                                AccountRow(
+                                    acct = acct,
+                                    editMode = editAccountsMode,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < checkingAndSavingsAccounts.lastIndex,
+                                    onMoveUp = { moveWithinGroup(isInvestmentGroup = false, index = idx, delta = -1) },
+                                    onMoveDown = { moveWithinGroup(isInvestmentGroup = false, index = idx, delta = 1) },
+                                    onSwapGroup = { toggleAccountGroup(acct, currentlyInInvestments = false) },
+                                )
+                                if (idx < checkingAndSavingsAccounts.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                }
+                            }
+                        }
+
+                        if (checkingAndSavingsAccounts.isNotEmpty() && investmentAccounts.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            HorizontalDivider(
+                                thickness = 1.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+
+                        if (investmentAccounts.isNotEmpty()) {
+                            Text(
+                                text = "Investments",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                            investmentAccounts.forEachIndexed { idx, acct ->
+                                AccountRow(
+                                    acct = acct,
+                                    editMode = editAccountsMode,
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < investmentAccounts.lastIndex,
+                                    onMoveUp = { moveWithinGroup(isInvestmentGroup = true, index = idx, delta = -1) },
+                                    onMoveDown = { moveWithinGroup(isInvestmentGroup = true, index = idx, delta = 1) },
+                                    onSwapGroup = { toggleAccountGroup(acct, currentlyInInvestments = true) },
+                                )
+                                if (idx < investmentAccounts.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                }
                             }
                         }
                     }
@@ -215,13 +437,14 @@ fun WealthScreen(state: VaultState) {
             }
         }
 
-        // Investment Holdings
+        // Investment Holdings (each tagged with its parent account)
         if (state.holdings.isNotEmpty()) {
             item {
                 Text("Investment Holdings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             items(state.holdings, key = { it.id }) { h ->
                 val gain = h.costBasisCents?.let { h.marketValueCents - it }
+                val parentAcct = acctMap[h.accountId]
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -238,6 +461,14 @@ fun WealthScreen(state: VaultState) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (parentAcct != null) {
+                                Text(
+                                    text = "Account: ${parentAcct.shortAccountLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(MoneyFormat.format(h.marketValueCents, true), fontWeight = FontWeight.Bold)
@@ -252,6 +483,58 @@ fun WealthScreen(state: VaultState) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AccountRow(
+    acct: Account,
+    editMode: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onSwapGroup: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(acct.name, fontWeight = FontWeight.Medium)
+            Text(
+                "${acct.institution} • ${acct.type.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (editMode) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onSwapGroup, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Default.SwapVert,
+                        contentDescription = "Switch group",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = MoneyFormat.format(acct.balanceCents),
+                fontWeight = FontWeight.SemiBold,
+                color = if (acct.balanceCents < 0) CoralAlert else MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }

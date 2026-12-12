@@ -20,8 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.TrendingUp
+import com.pocketvault.app.data.model.VaultSettingsKeys
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -46,8 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.model.DefaultCategories
+import com.pocketvault.app.data.model.Transaction
 import com.pocketvault.app.domain.analytics.BudgetStatus
 import com.pocketvault.app.domain.analytics.IncreaseAlertType
+import com.pocketvault.app.domain.analytics.IncreasingSpendAlert
 import com.pocketvault.app.ui.components.MoneyFormat
 import com.pocketvault.app.ui.theme.AmberWarning
 import com.pocketvault.app.ui.theme.CoralAlert
@@ -59,8 +64,15 @@ fun AlertsAndBudgetsScreen(
     state: VaultState,
     onSaveBudget: (categoryId: String, monthlyLimitCents: Long, alertThresholdPct: Int) -> Unit,
     onDeleteBudget: (budgetId: String) -> Unit,
+    onMarkAsTransfer: (tx: Transaction) -> Unit = {},
+    onDismissAlert: (alertId: String) -> Unit = {},
+    onDismissAllAlerts: () -> Unit = {},
+    onRestoreDismissedAlerts: () -> Unit = {},
 ) {
     var showAddBudgetDialog by remember { mutableStateOf(false) }
+    var inspectingAlert by remember { mutableStateOf<IncreasingSpendAlert?>(null) }
+    val txMap = remember(state.transactions) { state.transactions.associateBy { it.id } }
+    val hasDismissedAlerts = !state.settings[VaultSettingsKeys.DISMISSED_ALERT_IDS].isNullOrBlank()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -68,17 +80,32 @@ fun AlertsAndBudgetsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.TrendingUp, contentDescription = null, tint = CoralAlert)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Increasing Spend Detector",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.TrendingUp, contentDescription = null, tint = CoralAlert)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Increasing Spend",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (state.increasingAlerts.isNotEmpty()) {
+                    TextButton(onClick = onDismissAllAlerts) {
+                        Text("Clear All")
+                    }
+                } else if (hasDismissedAlerts) {
+                    TextButton(onClick = onRestoreDismissedAlerts) {
+                        Text("Restore")
+                    }
+                }
             }
             Text(
-                text = "Automatically flags rising categories, recurring subscription/bill hikes, and unusual charges.",
+                text = "Flags rising categories, recurring hikes, and unusual charges. Tap any alert for details or X to clear.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp),
@@ -107,7 +134,9 @@ fun AlertsAndBudgetsScreen(
                     IncreaseAlertType.ANOMALY -> MaterialTheme.colorScheme.error
                 }
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { inspectingAlert = alert },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -129,12 +158,25 @@ fun AlertsAndBudgetsScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                            Text(
-                                text = "+${MoneyFormat.format(alert.deltaCents)} (+${alert.percentIncrease.roundToInt()}%)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = badgeColor,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "+${MoneyFormat.format(alert.deltaCents)} (+${alert.percentIncrease.roundToInt()}%)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = badgeColor,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                IconButton(
+                                    onClick = { onDismissAlert(alert.id) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear alert",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(alert.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -143,6 +185,15 @@ fun AlertsAndBudgetsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (!alert.accountLabel.isNullOrBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Account: ${alert.accountLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
@@ -229,6 +280,61 @@ fun AlertsAndBudgetsScreen(
                 }
             }
         }
+    }
+
+    // Alert Details Dialog (shows exact account, raw bank description, and one-tap Mark as Transfer)
+    val detail = inspectingAlert
+    if (detail != null) {
+        val linkedTx = detail.transactionId?.let { txMap[it] }
+        AlertDialog(
+            onDismissRequest = { inspectingAlert = null },
+            title = { Text(detail.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(detail.subtitle, style = MaterialTheme.typography.bodyMedium)
+                    if (!detail.accountLabel.isNullOrBlank()) {
+                        Text(
+                            text = "Account: ${detail.accountLabel}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = "Amount: ${MoneyFormat.format(detail.currentCents)} (Baseline: ${MoneyFormat.format(detail.previousCents)})",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (!detail.rawDescription.isNullOrBlank()) {
+                        Text(
+                            text = "Bank description:\n${detail.rawDescription}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (linkedTx != null) {
+                    TextButton(
+                        onClick = {
+                            onMarkAsTransfer(linkedTx)
+                            inspectingAlert = null
+                        },
+                    ) { Text("Mark as Transfer") }
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            onDismissAlert(detail.id)
+                            inspectingAlert = null
+                        },
+                    ) { Text("Clear Alert") }
+                    TextButton(onClick = { inspectingAlert = null }) { Text("Close") }
+                }
+            },
+        )
     }
 
     if (showAddBudgetDialog) {

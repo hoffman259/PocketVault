@@ -308,6 +308,14 @@ fun OverviewScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (!alert.accountLabel.isNullOrBlank()) {
+                                Text(
+                                    text = "Account: ${alert.accountLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                         Text(
                             text = "+${MoneyFormat.format(alert.deltaCents, wholeDollars = alert.deltaCents >= 10_000)}",

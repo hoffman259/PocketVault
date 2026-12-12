@@ -42,19 +42,18 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketvault.app.ui.VaultViewModel
-import com.pocketvault.app.ui.screens.AlertsAndBudgetsScreen
 import com.pocketvault.app.ui.screens.OverviewScreen
 import com.pocketvault.app.ui.screens.SpendingScreen
 import com.pocketvault.app.ui.screens.VaultHubScreen
 import com.pocketvault.app.ui.screens.VaultLockScreen
 import com.pocketvault.app.ui.screens.WealthScreen
+import com.pocketvault.app.ui.theme.CoralAlert
 import com.pocketvault.app.ui.theme.PocketVaultTheme
 import java.time.LocalDate
 
 private enum class PocketTab(val label: String, val icon: ImageVector) {
     OVERVIEW("Overview", Icons.Default.Dashboard),
     SPENDING("Spending", Icons.Default.PieChart),
-    ALERTS("Alerts", Icons.Default.TrendingUp),
     WEALTH("Wealth", Icons.Default.AccountBalanceWallet),
     VAULT("Vault", Icons.Default.Shield),
 }
@@ -161,6 +160,7 @@ private fun PocketVaultRoot(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var spendingSubTab by remember { mutableIntStateOf(0) }
     var importAccountTarget by remember { mutableStateOf("acct_default_import") }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -201,8 +201,14 @@ private fun PocketVaultRoot(
                         selected = selectedTab == idx,
                         onClick = { selectedTab = idx },
                         icon = {
-                            if (tab == PocketTab.ALERTS && state.increasingAlerts.isNotEmpty()) {
-                                BadgedBox(badge = { Badge { Text("${state.increasingAlerts.size}") } }) {
+                            if (tab == PocketTab.SPENDING && state.increasingAlerts.isNotEmpty()) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(containerColor = CoralAlert) {
+                                            Text("${state.increasingAlerts.size}")
+                                        }
+                                    },
+                                ) {
                                     Icon(tab.icon, contentDescription = tab.label)
                                 }
                             } else {
@@ -219,25 +225,39 @@ private fun PocketVaultRoot(
             when (PocketTab.entries[selectedTab]) {
                 PocketTab.OVERVIEW -> OverviewScreen(
                     state = state,
-                    onNavigateToAlerts = { selectedTab = PocketTab.ALERTS.ordinal },
-                    onNavigateToSpending = { selectedTab = PocketTab.SPENDING.ordinal },
+                    onNavigateToAlerts = {
+                        spendingSubTab = 1
+                        selectedTab = PocketTab.SPENDING.ordinal
+                    },
+                    onNavigateToSpending = {
+                        spendingSubTab = 0
+                        selectedTab = PocketTab.SPENDING.ordinal
+                    },
                     onNavigateToVaultHub = { selectedTab = PocketTab.VAULT.ordinal },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onLoadSampleData = { viewModel.loadSampleData() },
                 )
                 PocketTab.SPENDING -> SpendingScreen(
                     state = state,
+                    selectedSubTab = spendingSubTab,
+                    onSelectSubTab = { spendingSubTab = it },
                     onSelectTimeframe = { viewModel.selectTimeframe(it) },
-                    onRecategorize = { tx, catId, createRule ->
-                        viewModel.recategorizeTransaction(tx, catId, createRule)
+                    onRecategorize = { tx, catId, createRule, pattern ->
+                        viewModel.recategorizeTransaction(tx, catId, createRule, pattern)
                     },
-                )
-                PocketTab.ALERTS -> AlertsAndBudgetsScreen(
-                    state = state,
                     onSaveBudget = { catId, limit, pct -> viewModel.saveBudget(catId, limit, pct) },
                     onDeleteBudget = { viewModel.deleteBudget(it) },
+                    onMarkAsTransfer = { tx ->
+                        viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
+                    },
+                    onDismissAlert = { viewModel.dismissAlert(it) },
+                    onDismissAllAlerts = { viewModel.dismissAllAlerts() },
+                    onRestoreDismissedAlerts = { viewModel.restoreDismissedAlerts() },
                 )
-                PocketTab.WEALTH -> WealthScreen(state = state)
+                PocketTab.WEALTH -> WealthScreen(
+                    state = state,
+                    onSaveAccountLayout = { ids, groups -> viewModel.saveAccountLayout(ids, groups) },
+                )
                 PocketTab.VAULT -> VaultHubScreen(
                     state = state,
                     isBusy = isBusy,
