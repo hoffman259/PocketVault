@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -66,8 +67,8 @@ class MainActivity : FragmentActivity() {
         setContent {
             PocketVaultTheme {
                 PocketVaultRoot(
-                    onPromptBiometric = { onSuccess, onError ->
-                        launchBiometricPrompt(onSuccess, onError)
+                    onPromptBiometric = { title, subtitle, onSuccess, onError ->
+                        launchBiometricPrompt(title, subtitle, onSuccess, onError)
                     },
                     resolveFileName = { uri -> queryDisplayName(uri) },
                 )
@@ -76,6 +77,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun launchBiometricPrompt(
+        title: String,
+        subtitle: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -93,10 +96,13 @@ class MainActivity : FragmentActivity() {
                 }
             },
         )
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock PocketVault")
-            .setSubtitle("Authenticate to decrypt your local vault")
-            .setNegativeButtonText("Use Passphrase")
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(authenticators)
             .build()
         prompt.authenticate(info)
     }
@@ -116,7 +122,7 @@ class MainActivity : FragmentActivity() {
 @Composable
 private fun PocketVaultRoot(
     viewModel: VaultViewModel = viewModel(),
-    onPromptBiometric: (onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
+    onPromptBiometric: (title: String, subtitle: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
     resolveFileName: (Uri) -> String,
 ) {
     val state by viewModel.state.collectAsState()
@@ -129,14 +135,25 @@ private fun PocketVaultRoot(
     if (!state.isUnlocked) {
         VaultLockScreen(
             isInitialized = state.isInitialized,
-            biometricAvailable = state.biometricAvailable,
             isBusy = isBusy,
-            onSetupVault = { pass, loadSample, onErr -> viewModel.setupVault(pass, loadSample, onErr) },
-            onUnlockPassphrase = { pass, onErr -> viewModel.unlockWithPassphrase(pass, onErr) },
-            onRequestBiometric = {
+            onAuthenticateFingerprint = { isFirstSetup, loadSample, onErr ->
+                val title = if (isFirstSetup) "Create PocketVault" else "Unlock PocketVault"
+                val subtitle = if (isFirstSetup) {
+                    "Verify your fingerprint to secure your encrypted vault"
+                } else {
+                    "Touch your fingerprint sensor to open your vault"
+                }
                 onPromptBiometric(
-                    { viewModel.unlockWithBiometrics {} },
-                    {},
+                    title,
+                    subtitle,
+                    {
+                        if (isFirstSetup) {
+                            viewModel.setupFingerprintVault(loadSample, onErr)
+                        } else {
+                            viewModel.unlockWithBiometrics(onErr)
+                        }
+                    },
+                    onErr,
                 )
             },
         )

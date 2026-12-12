@@ -41,6 +41,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _statusMessage.value = null
     }
 
+    fun setupFingerprintVault(loadSample: Boolean, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.setupFingerprintVault(loadSample)
+            _isBusy.value = false
+            res.onFailure { onError(it.message ?: "Failed to create encrypted vault") }
+        }
+    }
+
     fun setupVault(passphrase: String, loadSample: Boolean, onError: (String) -> Unit) {
         viewModelScope.launch {
             _isBusy.value = true

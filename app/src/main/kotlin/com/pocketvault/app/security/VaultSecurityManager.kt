@@ -23,10 +23,21 @@ class VaultSecurityManager(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun isVaultInitialized(): Boolean = prefs.contains(KEY_SALT) && prefs.contains(KEY_VERIFIER)
+    fun isVaultInitialized(): Boolean =
+        isBiometricWrappedKeyAvailable() || (prefs.contains(KEY_SALT) && prefs.contains(KEY_VERIFIER))
 
     fun isBiometricWrappedKeyAvailable(): Boolean =
         prefs.contains(KEY_WRAPPED_DB_KEY) && prefs.contains(KEY_WRAPPED_IV)
+
+    /**
+     * Initializes a passwordless, fingerprint-only vault using a random 256-bit SQLCipher key
+     * wrapped by an Android Keystore AES-256-GCM hardware-backed key.
+     */
+    fun setupFingerprintOnlyVault(): ByteArray {
+        val dbKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        enableBiometricKeyWrap(dbKey)
+        return dbKey
+    }
 
     /**
      * Initializes a brand-new vault passphrase and returns the 32-byte derived SQLCipher key.

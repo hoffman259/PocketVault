@@ -125,6 +125,19 @@ class VaultRepository(private val appContext: Context) {
     )
     val state: StateFlow<VaultState> = _state.asStateFlow()
 
+    suspend fun setupFingerprintVault(loadSampleImmediately: Boolean = false): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val key = security.setupFingerprintOnlyVault()
+                openDatabaseWithKey(key)
+                db?.putSetting(VaultSettingsKeys.BIOMETRIC_ENABLED, "true")
+                if (loadSampleImmediately) {
+                    db?.let { SampleDataGenerator.loadInto(it) }
+                }
+                refreshState()
+            }
+        }
+
     suspend fun setupPassphrase(passphrase: String, loadSampleImmediately: Boolean = false): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
