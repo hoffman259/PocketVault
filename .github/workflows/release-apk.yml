@@ -45,19 +45,24 @@ jobs:
           KEYSTORE_B64: ${{ secrets.POCKETVAULT_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/pocketvault.jks"
+            CLEAN_B64=$(printf '%s' "$KEYSTORE_B64" | sed 's/^POCKETVAULT_KEYSTORE_BASE64=//' | tr -d ' \t\r\n')
+            printf '%s' "$CLEAN_B64" | base64 --decode > "$RUNNER_TEMP/pocketvault.jks"
             echo "POCKETVAULT_KEYSTORE_PATH=$RUNNER_TEMP/pocketvault.jks" >> "$GITHUB_ENV"
-            echo "Using persistent signing keystore."
+            echo "Using persistent signing keystore ($(wc -c < "$RUNNER_TEMP/pocketvault.jks") bytes)."
           else
             echo "No persistent keystore secret configured; using default debug signing."
           fi
 
       - name: Run unit tests & build APK
         env:
-          POCKETVAULT_KEYSTORE_PASSWORD: ${{ secrets.POCKETVAULT_KEYSTORE_PASSWORD }}
-          POCKETVAULT_KEY_ALIAS: ${{ secrets.POCKETVAULT_KEY_ALIAS }}
-          POCKETVAULT_KEY_PASSWORD: ${{ secrets.POCKETVAULT_KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleDebug -PversionCode=$((100 + GITHUB_RUN_NUMBER))
+          RAW_KS_PW: ${{ secrets.POCKETVAULT_KEYSTORE_PASSWORD }}
+          RAW_KEY_ALIAS: ${{ secrets.POCKETVAULT_KEY_ALIAS }}
+          RAW_KEY_PW: ${{ secrets.POCKETVAULT_KEY_PASSWORD }}
+        run: |
+          export POCKETVAULT_KEYSTORE_PASSWORD=$(printf '%s' "$RAW_KS_PW" | sed 's/^POCKETVAULT_KEYSTORE_PASSWORD=//' | tr -d '\r\n')
+          export POCKETVAULT_KEY_ALIAS=$(printf '%s' "$RAW_KEY_ALIAS" | sed 's/^POCKETVAULT_KEY_ALIAS=//' | tr -d '\r\n')
+          export POCKETVAULT_KEY_PASSWORD=$(printf '%s' "$RAW_KEY_PW" | sed 's/^POCKETVAULT_KEY_PASSWORD=//' | tr -d '\r\n')
+          ./gradlew testDebugUnitTest assembleDebug -PversionCode=$((100 + GITHUB_RUN_NUMBER))
 
       - name: Copy APK to friendly filename
         run: cp app/build/outputs/apk/debug/app-debug.apk PocketVault.apk
