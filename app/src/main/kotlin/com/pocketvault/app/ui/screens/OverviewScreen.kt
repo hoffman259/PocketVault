@@ -57,6 +57,7 @@ fun OverviewScreen(
     onNavigateToVaultHub: () -> Unit,
     onSyncSimpleFin: () -> Unit,
     onLoadSampleData: () -> Unit,
+    onOpenRecurringHistory: (RecurringHistoryRequest) -> Unit = {},
 ) {
     val latestCashFlow = state.cashFlow.lastOrNull()
 
@@ -284,7 +285,20 @@ fun OverviewScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onNavigateToAlerts() },
+                        .clickable {
+                            if (alert.type == IncreaseAlertType.SUBSCRIPTION_HIKE && !alert.merchantKey.isNullOrBlank()) {
+                                onOpenRecurringHistory(
+                                    RecurringHistoryRequest(
+                                        merchantName = alert.merchantName ?: alert.title,
+                                        merchantKey = alert.merchantKey,
+                                        cadence = alert.cadence ?: com.pocketvault.app.domain.analytics.RecurringCadence.MONTHLY,
+                                        alertId = alert.id,
+                                    ),
+                                )
+                            } else {
+                                onNavigateToAlerts()
+                            }
+                        },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Row(

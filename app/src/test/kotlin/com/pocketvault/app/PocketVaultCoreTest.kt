@@ -228,6 +228,29 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun alertsExcludeInvestmentAndRetirementAccounts() {
+        val ref = LocalDate.of(2026, 6, 20)
+        val accounts = listOf(
+            Account("chk1", null, "360 Checking (...1111)", "Capital One", AccountType.CHECKING, 100_000L),
+            Account("inv1", null, "Brokerage (...2222)", "Charles Schwab", AccountType.INVESTMENT, 5_000_000L),
+        )
+        val txs = (1..6).map { idx ->
+            Transaction(
+                id = "t$idx",
+                fingerprint = "fp$idx",
+                accountId = "inv1",
+                postedDate = ref.minusDays(idx.toLong()),
+                amountCents = if (idx == 1) -360_000L else -5_000L,
+                merchant = if (idx == 1) "Anthropic" else "Fund Buy",
+                rawDescription = "BROKERAGE TRADE",
+                categoryId = DefaultCategories.UNCATEGORIZED,
+            )
+        }
+        val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(txs, DefaultCategories.all, ref, accounts)
+        assertTrue(alerts.isEmpty())
+    }
+
+    @Test
     fun recurringDetectorFindsMonthlyAndYearlyCharges() {
         val accts = listOf(Account("a1", null, "Savor (...4821)", "Capital One", AccountType.CREDIT_CARD, 0L))
         val txs = listOf(
@@ -244,6 +267,35 @@ class PocketVaultCoreTest {
         assertEquals(1, summary.yearly.size)
         assertEquals("Amazon Prime", summary.yearly[0].merchant)
         assertEquals(2_299L * 12L + 13_900L, summary.totalAnnualCents)
+    }
+
+    @Test
+    fun recurringDetectorIgnoresCoincidentalTwoMonthAndSporadicCharges() {
+        val accts = listOf(Account("a1", null, "Savor (...4821)", "Capital One", AccountType.CREDIT_CARD, 0L))
+        val txs = listOf(
+            // Coincidental 2 visits to Sheetz on the same day of 2 months -> NOT recurring
+            Transaction("s1", null, "fs1", "a1", LocalDate.of(2026, 4, 12), -3_500L, "Sheetz", "SHEETZ #412", DefaultCategories.TRANSPORT),
+            Transaction("s2", null, "fs2", "a1", LocalDate.of(2026, 5, 12), -3_800L, "Sheetz", "SHEETZ #412", DefaultCategories.TRANSPORT),
+            // Sporadic 3 visits over 6 months (skipped months) -> NOT recurring
+            Transaction("c1", null, "fc1", "a1", LocalDate.of(2026, 1, 10), -1_500L, "Chipotle", "CHIPOTLE", DefaultCategories.DINING),
+            Transaction("c2", null, "fc2", "a1", LocalDate.of(2026, 3, 10), -1_500L, "Chipotle", "CHIPOTLE", DefaultCategories.DINING),
+            Transaction("c3", null, "fc3", "a1", LocalDate.of(2026, 6, 10), -1_500L, "Chipotle", "CHIPOTLE", DefaultCategories.DINING),
+            // Real consistent monthly gym membership (3 consecutive months, consistent amount) -> recurring
+            Transaction("g1", null, "fg1", "a1", LocalDate.of(2026, 4, 1), -4_999L, "Planet Fitness", "PLANET FITNESS", DefaultCategories.PERSONAL),
+            Transaction("g2", null, "fg2", "a1", LocalDate.of(2026, 5, 1), -4_999L, "Planet Fitness", "PLANET FITNESS", DefaultCategories.PERSONAL),
+            Transaction("g3", null, "fg3", "a1", LocalDate.of(2026, 6, 1), -4_999L, "Planet Fitness", "PLANET FITNESS", DefaultCategories.PERSONAL),
+        )
+        val summary = FinanceAnalyticsEngine.detectRecurringCharges(txs, DefaultCategories.all, accts)
+        assertEquals(listOf("Planet Fitness"), summary.monthly.map { it.merchant })
+
+        // Manually ignoring Planet Fitness excludes it
+        val ignored = FinanceAnalyticsEngine.detectRecurringCharges(
+            transactions = txs,
+            categories = DefaultCategories.all,
+            accounts = accts,
+            ignoredMerchantKeys = setOf(TransactionFingerprint.normalizeForFingerprint("Planet Fitness")),
+        )
+        assertTrue(ignored.monthly.isEmpty())
     }
 
     @Test

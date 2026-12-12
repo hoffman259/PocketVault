@@ -135,6 +135,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun syncSimpleFinFullHistory() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _statusMessage.value = "Pulling full available bank history via SimpleFIN…"
+            val res = repository.syncSimpleFinFullHistory()
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Full history sync failed: ${it.message}" }
+        }
+    }
+
     fun disconnectSimpleFin() {
         viewModelScope.launch {
             repository.disconnectSimpleFin()
@@ -291,6 +302,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.restoreDismissedAlerts()
             _statusMessage.value = "Cleared alerts restored."
+        }
+    }
+
+    fun ignoreRecurringMerchant(merchantKey: String, merchantName: String) {
+        viewModelScope.launch {
+            repository.ignoreRecurringMerchant(merchantKey)
+            _statusMessage.value = "Removed '$merchantName' from recurring charges."
         }
     }
 

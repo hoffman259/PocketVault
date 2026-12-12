@@ -126,6 +126,19 @@ class SimpleFinClient(
     suspend fun fetchAccounts(
         accessUrl: String,
         lookbackDays: Long = 90,
+    ): Result<SimpleFinSyncPayload> {
+        val startEpoch = Instant.now().minusSeconds(lookbackDays * 86_400L).epochSecond
+        return fetchAccountsWindow(accessUrl = accessUrl, startEpochSeconds = startEpoch, endEpochSeconds = null)
+    }
+
+    /**
+     * Fetches a specific [startEpochSeconds]..[endEpochSeconds] window from SimpleFIN Bridge.
+     * SimpleFIN caps individual requests to a 90-day range.
+     */
+    suspend fun fetchAccountsWindow(
+        accessUrl: String,
+        startEpochSeconds: Long,
+        endEpochSeconds: Long? = null,
     ): Result<SimpleFinSyncPayload> = withContext(Dispatchers.IO) {
         runCatching {
             require(accessUrl.startsWith("https://")) {
@@ -135,14 +148,16 @@ class SimpleFinClient(
                 ?: error("Invalid SimpleFIN Access URL")
             val username = parsed.username
             val password = parsed.password
-            val startEpoch = Instant.now().minusSeconds(lookbackDays * 86_400L).epochSecond
 
-            val cleanUrl = parsed.newBuilder()
+            val urlBuilder = parsed.newBuilder()
                 .username("")
                 .password("")
                 .addPathSegment("accounts")
-                .addQueryParameter("start-date", startEpoch.toString())
-                .build()
+                .addQueryParameter("start-date", startEpochSeconds.toString())
+            if (endEpochSeconds != null) {
+                urlBuilder.addQueryParameter("end-date", endEpochSeconds.toString())
+            }
+            val cleanUrl = urlBuilder.build()
 
             val request = Request.Builder()
                 .url(cleanUrl)
@@ -158,6 +173,85 @@ class SimpleFinClient(
                 val body = response.body?.string().orEmpty()
                 parseSyncJson(body)
             }
+        }
+    }
+
+    /**
+     * Walks backward in 85-day windows (safely under SimpleFIN's 90-day per-request cap)
+     * up to [maxLookbackDays] to pull all available historical transactions from linked banks.
+     * Stops early after 2 consecutive empty older windows to preserve SimpleFIN's daily quota.
+     */
+    suspend fun fetchFullHistory(
+        accessUrl: String,
+        maxLookbackDays: Long = 1095L,
+        chunkDays: Long = 85L,
+    ): Result<SimpleFinSyncPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val nowEpoch = Instant.now().epochSecond
+            val earliestLimitEpoch = nowEpoch - (maxLookbackDays * 86_400L)
+            val chunkSeconds = chunkDays * 86_400L
+            val overlapSeconds = 86_400L // 1-day overlap to avoid boundary misses
+
+            var windowEnd: Long? = null
+            var windowEndEpoch = nowEpoch
+            var latestAccounts: List<Account> = emptyList()
+            var latestHoldings: List<Holding> = emptyList()
+            val allTransactions = mutableListOf<Transaction>()
+            val seenTxKeys = mutableSetOf<String>()
+            val allWarnings = mutableListOf<String>()
+            var consecutiveEmptyChunks = 0
+            var chunkIndex = 0
+
+            while (windowEndEpoch > earliestLimitEpoch) {
+                val windowStartEpoch = maxOf(earliestLimitEpoch, windowEndEpoch - chunkSeconds)
+                val chunkResult = fetchAccountsWindow(
+                    accessUrl = accessUrl,
+                    startEpochSeconds = windowStartEpoch,
+                    endEpochSeconds = windowEnd,
+                )
+
+                val payload = chunkResult.getOrElse { err ->
+                    if (chunkIndex == 0) throw err
+                    allWarnings += "Stopped backfill early at chunk ${chunkIndex + 1}: ${err.message}"
+                    break
+                }
+
+                if (chunkIndex == 0) {
+                    latestAccounts = payload.accounts
+                    latestHoldings = payload.holdings
+                }
+                allWarnings += payload.warnings
+
+                var addedInChunk = 0
+                for (tx in payload.transactions) {
+                    val dedupeKey = tx.externalId ?: tx.fingerprint
+                    if (seenTxKeys.add(dedupeKey)) {
+                        allTransactions += tx
+                        addedInChunk++
+                    }
+                }
+
+                if (chunkIndex > 0) {
+                    if (addedInChunk == 0) {
+                        consecutiveEmptyChunks++
+                        if (consecutiveEmptyChunks >= 2) break
+                    } else {
+                        consecutiveEmptyChunks = 0
+                    }
+                }
+
+                if (windowStartEpoch <= earliestLimitEpoch) break
+                windowEndEpoch = windowStartEpoch + overlapSeconds
+                windowEnd = windowEndEpoch
+                chunkIndex++
+            }
+
+            SimpleFinSyncPayload(
+                accounts = latestAccounts,
+                transactions = allTransactions,
+                holdings = latestHoldings,
+                warnings = allWarnings.distinct(),
+            )
         }
     }
 

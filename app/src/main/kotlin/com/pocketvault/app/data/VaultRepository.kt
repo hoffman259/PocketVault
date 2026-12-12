@@ -244,8 +244,20 @@ class VaultRepository(private val appContext: Context) {
             ?.toSet()
             ?: emptySet()
 
+        val ignoredRecurringKeys = settings[VaultSettingsKeys.IGNORED_RECURRING_MERCHANTS]
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+
         val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today)
-        val recurring = FinanceAnalyticsEngine.detectRecurringCharges(transactions, categories, accounts)
+        val recurring = FinanceAnalyticsEngine.detectRecurringCharges(
+            transactions = transactions,
+            categories = categories,
+            accounts = accounts,
+            ignoredMerchantKeys = ignoredRecurringKeys,
+        )
         val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today, accounts)
             .filterNot { it.id in dismissedIds }
         val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today)
@@ -310,64 +322,89 @@ class VaultRepository(private val appContext: Context) {
             ?: return@withContext Result.failure(IllegalStateException("SimpleFIN is not connected"))
 
         simpleFinClient.fetchAccounts(accessUrl).map { payload ->
-            val userRules = database.getAllRules()
-            val existingFingerprints = database.getExistingTransactionFingerprints()
-            val existingExtIds = database.getExistingExternalIds()
-            val today = LocalDate.now()
-            val nowMs = System.currentTimeMillis()
+            persistSimpleFinPayload(database, payload, batchLabel = "SimpleFIN Bridge Sync", includeOldestDate = false)
+        }
+    }
 
-            payload.accounts.forEach { acct ->
-                database.upsertAccount(acct)
-                database.upsertBalanceSnapshots(
-                    listOf(
-                        BalanceSnapshot(
-                            id = "snap_${acct.id}_$today",
-                            accountId = acct.id,
-                            snapshotDate = today,
-                            balanceCents = acct.balanceCents,
-                        ),
+    suspend fun syncSimpleFinFullHistory(): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val accessUrl = database.getSetting(VaultSettingsKeys.SIMPLEFIN_ACCESS_URL)
+            ?: return@withContext Result.failure(IllegalStateException("SimpleFIN is not connected"))
+
+        simpleFinClient.fetchFullHistory(accessUrl).map { payload ->
+            persistSimpleFinPayload(database, payload, batchLabel = "SimpleFIN Full History Sync", includeOldestDate = true)
+        }
+    }
+
+    private suspend fun persistSimpleFinPayload(
+        database: VaultDatabase,
+        payload: com.pocketvault.app.data.sync.SimpleFinSyncPayload,
+        batchLabel: String,
+        includeOldestDate: Boolean,
+    ): String {
+        val userRules = database.getAllRules()
+        val existingFingerprints = database.getExistingTransactionFingerprints()
+        val existingExtIds = database.getExistingExternalIds()
+        val today = LocalDate.now()
+        val nowMs = System.currentTimeMillis()
+
+        payload.accounts.forEach { acct ->
+            database.upsertAccount(acct)
+            database.upsertBalanceSnapshots(
+                listOf(
+                    BalanceSnapshot(
+                        id = "snap_${acct.id}_$today",
+                        accountId = acct.id,
+                        snapshotDate = today,
+                        balanceCents = acct.balanceCents,
                     ),
-                )
-            }
-            database.upsertHoldings(payload.holdings)
-
-            val batchId = "sfin_${UUID.randomUUID().toString().take(8)}"
-            var dupes = 0
-            val newTxs = payload.transactions.mapNotNull { tx ->
-                if (tx.externalId != null && tx.externalId in existingExtIds) {
-                    dupes++
-                    return@mapNotNull null
-                }
-                if (tx.fingerprint in existingFingerprints) {
-                    dupes++
-                    return@mapNotNull null
-                }
-                val catResult = RulesCategorizer.categorize(
-                    merchant = tx.merchant,
-                    rawDescription = tx.rawDescription,
-                    amountCents = tx.amountCents,
-                    userRules = userRules,
-                )
-                tx.copy(
-                    categoryId = catResult.categoryId,
-                    isTransfer = catResult.isTransfer,
-                    importBatchId = batchId,
-                )
-            }
-
-            val inserted = database.insertTransactions(newTxs)
-            database.insertImportBatch(
-                ImportBatch(
-                    id = batchId,
-                    fileName = "SimpleFIN Bridge Sync",
-                    sourceType = ImportSourceType.SIMPLEFIN,
-                    importedAtEpochMs = nowMs,
-                    rowCount = inserted,
-                    duplicateCount = dupes,
                 ),
             )
-            database.putSetting(VaultSettingsKeys.SIMPLEFIN_LAST_SYNC_MS, nowMs.toString())
-            refreshState()
+        }
+        database.upsertHoldings(payload.holdings)
+
+        val batchId = "sfin_${UUID.randomUUID().toString().take(8)}"
+        var dupes = 0
+        val newTxs = payload.transactions.mapNotNull { tx ->
+            if (tx.externalId != null && tx.externalId in existingExtIds) {
+                dupes++
+                return@mapNotNull null
+            }
+            if (tx.fingerprint in existingFingerprints) {
+                dupes++
+                return@mapNotNull null
+            }
+            val catResult = RulesCategorizer.categorize(
+                merchant = tx.merchant,
+                rawDescription = tx.rawDescription,
+                amountCents = tx.amountCents,
+                userRules = userRules,
+            )
+            tx.copy(
+                categoryId = catResult.categoryId,
+                isTransfer = catResult.isTransfer,
+                importBatchId = batchId,
+            )
+        }
+
+        val inserted = database.insertTransactions(newTxs)
+        database.insertImportBatch(
+            ImportBatch(
+                id = batchId,
+                fileName = batchLabel,
+                sourceType = ImportSourceType.SIMPLEFIN,
+                importedAtEpochMs = nowMs,
+                rowCount = inserted,
+                duplicateCount = dupes,
+            ),
+        )
+        database.putSetting(VaultSettingsKeys.SIMPLEFIN_LAST_SYNC_MS, nowMs.toString())
+        refreshState()
+
+        val oldestDate = payload.transactions.minOfOrNull { it.postedDate }
+        return if (includeOldestDate && oldestDate != null) {
+            "Full history sync: $inserted new transactions added (oldest returned: $oldestDate, $dupes duplicates skipped)."
+        } else {
             "Synced ${payload.accounts.size} accounts, $inserted new transactions ($dupes duplicates skipped)."
         }
     }
@@ -634,6 +671,21 @@ class VaultRepository(private val appContext: Context) {
 
     suspend fun restoreDismissedAlerts() = withContext(Dispatchers.IO) {
         db?.removeSetting(VaultSettingsKeys.DISMISSED_ALERT_IDS)
+        refreshState()
+    }
+
+    suspend fun ignoreRecurringMerchant(merchantKey: String) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val normalized = merchantKey.trim()
+        if (normalized.isEmpty()) return@withContext
+        val existing = database.getSetting(VaultSettingsKeys.IGNORED_RECURRING_MERCHANTS)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toMutableSet()
+            ?: mutableSetOf()
+        existing.add(normalized)
+        database.putSetting(VaultSettingsKeys.IGNORED_RECURRING_MERCHANTS, existing.joinToString(","))
         refreshState()
     }
 

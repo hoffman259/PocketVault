@@ -59,6 +59,9 @@ data class IncreasingSpendAlert(
     val accountLabel: String? = null,
     val rawDescription: String? = null,
     val transactionId: String? = null,
+    val merchantName: String? = null,
+    val merchantKey: String? = null,
+    val cadence: RecurringCadence? = null,
 )
 
 enum class RecurringCadence(val label: String) {
@@ -78,6 +81,7 @@ data class RecurringCharge(
     val lastChargedDate: LocalDate,
     val nextExpectedDate: LocalDate,
     val occurrenceCount: Int,
+    val merchantKey: String = "",
 )
 
 data class RecurringSummary(
@@ -215,9 +219,14 @@ object FinanceAnalyticsEngine {
     ): List<IncreasingSpendAlert> {
         val catMap = categories.associateBy { it.id }
         val accountMap = accounts.associateBy { it.id }
+        val investmentAccountIds = accounts
+            .filter { it.type.isInvestment }
+            .map { it.id }
+            .toSet()
         val expenses = transactions.filter { tx ->
             !tx.isTransfer &&
                 tx.amountCents < 0L &&
+                tx.accountId !in investmentAccountIds &&
                 !tx.postedDate.isAfter(referenceDate) &&
                 catMap[tx.categoryId]?.isTransfer != true
         }
@@ -273,7 +282,13 @@ object FinanceAnalyticsEngine {
             if (key.isEmpty()) continue
             val sortedByDate = mTxs.sortedBy { it.postedDate }
             val distinctMonths = sortedByDate.map { YearMonth.from(it.postedDate) }.distinct()
-            if (distinctMonths.size < 3 || sortedByDate.size > distinctMonths.size + 1) continue
+            val gaps = sortedByDate.zipWithNext { a, b ->
+                java.time.temporal.ChronoUnit.DAYS.between(a.postedDate, b.postedDate)
+            }.filter { it > 0L }
+            val medianGap = if (gaps.isNotEmpty()) gaps.sorted()[gaps.size / 2] else 0L
+            val isYearly = medianGap in 330L..400L
+            if (!isYearly && (distinctMonths.size < 3 || sortedByDate.size > distinctMonths.size + 1)) continue
+            if (isYearly && sortedByDate.size < 2) continue
 
             val latest = sortedByDate.last()
             val latestAmount = abs(latest.amountCents)
@@ -292,7 +307,7 @@ object FinanceAnalyticsEngine {
                         id = "hike_$key",
                         type = IncreaseAlertType.SUBSCRIPTION_HIKE,
                         title = "${latest.merchant} increased",
-                        subtitle = "Recurring bill rose ${pct.roundToInt()}%",
+                        subtitle = "${if (isYearly) "Yearly" else "Monthly"} recurring bill rose ${pct.roundToInt()}%",
                         previousCents = priorMedian,
                         currentCents = latestAmount,
                         deltaCents = delta,
@@ -301,6 +316,9 @@ object FinanceAnalyticsEngine {
                         accountLabel = accountMap[latest.accountId]?.shortAccountLabel,
                         rawDescription = latest.rawDescription,
                         transactionId = latest.id,
+                        merchantName = latest.merchant,
+                        merchantKey = key,
+                        cadence = if (isYearly) RecurringCadence.YEARLY else RecurringCadence.MONTHLY,
                     )
                 }
             }
@@ -356,6 +374,7 @@ object FinanceAnalyticsEngine {
         transactions: List<Transaction>,
         categories: List<Category>,
         accounts: List<Account> = emptyList(),
+        ignoredMerchantKeys: Set<String> = emptySet(),
     ): RecurringSummary {
         val catMap = categories.associateBy { it.id }
         val accountMap = accounts.associateBy { it.id }
@@ -373,12 +392,13 @@ object FinanceAnalyticsEngine {
         }
         if (expenses.isEmpty()) return RecurringSummary()
 
+        val latestDatasetDate = expenses.maxOf { it.postedDate }
         val monthly = mutableListOf<RecurringCharge>()
         val yearly = mutableListOf<RecurringCharge>()
 
         val byMerchant = expenses.groupBy { TransactionFingerprint.normalizeForFingerprint(it.merchant) }
         for ((key, txs) in byMerchant) {
-            if (key.isEmpty()) continue
+            if (key.isEmpty() || key in ignoredMerchantKeys) continue
             val sorted = txs.sortedBy { it.postedDate }
             val latest = sorted.last()
             val latestAmt = abs(latest.amountCents)
@@ -386,10 +406,16 @@ object FinanceAnalyticsEngine {
             val catName = catMap[latest.categoryId]?.name ?: "Uncategorized"
             val acctLabel = accountMap[latest.accountId]?.shortAccountLabel
             val descLower = "${latest.merchant} ${latest.rawDescription}".lowercase()
+            val isRecurringFriendly = latest.categoryId in recurringFriendlyCats || latest.isRecurring
+            val daysSinceLatest = java.time.temporal.ChronoUnit.DAYS.between(latest.postedDate, latestDatasetDate)
 
             var detectedCadence: RecurringCadence? = null
 
             if (sorted.size >= 2) {
+                val distinctMonths = sorted.map { YearMonth.from(it.postedDate) }.distinct()
+                val spanMonths = (
+                    java.time.temporal.ChronoUnit.MONTHS.between(distinctMonths.first(), distinctMonths.last()).toInt() + 1
+                    ).coerceAtLeast(1)
                 val gaps = sorted.zipWithNext { a, b ->
                     java.time.temporal.ChronoUnit.DAYS.between(a.postedDate, b.postedDate)
                 }.filter { it > 0L }
@@ -399,22 +425,48 @@ object FinanceAnalyticsEngine {
                     val medianGap = sortedGaps[sortedGaps.size / 2]
                     val amounts = sorted.map { abs(it.amountCents) }
                     val medianAmt = amounts.sorted()[amounts.size / 2]
-                    val amountConsistent = amounts.all { amt ->
-                        medianAmt > 0L && abs(amt - medianAmt).toDouble() / medianAmt <= 0.35
+                    val tightAmountConsistent = amounts.all { amt ->
+                        medianAmt > 0L && (abs(amt - medianAmt) <= 200L || abs(amt - medianAmt).toDouble() / medianAmt <= 0.15)
+                    }
+                    val yearlyAmountConsistent = amounts.all { amt ->
+                        medianAmt > 0L && abs(amt - medianAmt).toDouble() / medianAmt <= 0.20
                     }
 
+                    val monthlyCoverage = distinctMonths.size.toDouble() / spanMonths.toDouble()
+                    val consistentMonthlyGaps = gaps.count { it in 22L..40L }.toDouble() / gaps.size.toDouble() >= 0.75
+                    val roughlyOncePerMonth = sorted.size <= distinctMonths.size + 1
+
+                    val isYearly = medianGap in 330L..400L &&
+                        roughlyOncePerMonth &&
+                        daysSinceLatest <= 410L &&
+                        (isRecurringFriendly || yearlyAmountConsistent)
+
+                    val isConsistentMonthly = !isYearly &&
+                        daysSinceLatest <= 65L &&
+                        roughlyOncePerMonth &&
+                        medianGap in 25L..36L &&
+                        consistentMonthlyGaps &&
+                        monthlyCoverage >= 0.80 &&
+                        (
+                            (distinctMonths.size >= 3 && (isRecurringFriendly || tightAmountConsistent)) ||
+                                (isRecurringFriendly && distinctMonths.size == 2 && spanMonths == 2 && daysSinceLatest <= 45L)
+                            )
+
                     when {
-                        medianGap in 330L..400L -> detectedCadence = RecurringCadence.YEARLY
-                        medianGap in 20L..40L && (amountConsistent || latest.categoryId in recurringFriendlyCats || sorted.size >= 3) ->
-                            detectedCadence = RecurringCadence.MONTHLY
+                        isYearly -> detectedCadence = RecurringCadence.YEARLY
+                        isConsistentMonthly -> detectedCadence = RecurringCadence.MONTHLY
                     }
                 }
-            } else if (latest.categoryId in recurringFriendlyCats || latest.isRecurring) {
+            } else if (isRecurringFriendly) {
                 val looksAnnual = descLower.contains("annual") ||
                     descLower.contains("yearly") ||
                     descLower.contains("membership") ||
-                    descLower.contains("prime") && latestAmt >= 10_000L
-                detectedCadence = if (looksAnnual) RecurringCadence.YEARLY else RecurringCadence.MONTHLY
+                    (descLower.contains("prime") && latestAmt >= 10_000L)
+                if (looksAnnual && daysSinceLatest <= 410L) {
+                    detectedCadence = RecurringCadence.YEARLY
+                } else if (latest.isRecurring || (latest.categoryId == com.pocketvault.app.data.model.DefaultCategories.SUBSCRIPTIONS && daysSinceLatest <= 45L)) {
+                    detectedCadence = RecurringCadence.MONTHLY
+                }
             }
 
             if (detectedCadence != null) {
@@ -438,6 +490,7 @@ object FinanceAnalyticsEngine {
                     lastChargedDate = latest.postedDate,
                     nextExpectedDate = nextDate,
                     occurrenceCount = sorted.size,
+                    merchantKey = key,
                 )
                 if (detectedCadence == RecurringCadence.MONTHLY) monthly += item else yearly += item
             }

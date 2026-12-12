@@ -154,6 +154,7 @@ object VaultSettingsKeys {
     const val GITHUB_UPDATE_REPO = "github_update_repo"
     const val GITHUB_UPDATE_TOKEN = "github_update_token"
     const val DISMISSED_ALERT_IDS = "dismissed_alert_ids"
+    const val IGNORED_RECURRING_MERCHANTS = "ignored_recurring_merchants"
     const val ACCOUNT_SORT_ORDER = "account_sort_order"
     const val ACCOUNT_GROUP_OVERRIDES = "account_group_overrides"
 }

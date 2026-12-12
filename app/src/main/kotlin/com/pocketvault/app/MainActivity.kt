@@ -43,6 +43,8 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketvault.app.ui.VaultViewModel
 import com.pocketvault.app.ui.screens.OverviewScreen
+import com.pocketvault.app.ui.screens.RecurringHistoryRequest
+import com.pocketvault.app.ui.screens.RecurringHistoryScreen
 import com.pocketvault.app.ui.screens.SpendingScreen
 import com.pocketvault.app.ui.screens.VaultHubScreen
 import com.pocketvault.app.ui.screens.VaultLockScreen
@@ -167,8 +169,21 @@ private fun PocketVaultRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var spendingSubTab by remember { mutableIntStateOf(0) }
+    var activeRecurringHistory by remember { mutableStateOf<RecurringHistoryRequest?>(null) }
     var importAccountTarget by remember { mutableStateOf("acct_default_import") }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val recurringReq = activeRecurringHistory
+    if (recurringReq != null) {
+        RecurringHistoryScreen(
+            request = recurringReq,
+            state = state,
+            onBack = { activeRecurringHistory = null },
+            onClearAlert = { alertId -> viewModel.dismissAlert(alertId) },
+            onMarkNotRecurring = { key, name -> viewModel.ignoreRecurringMerchant(key, name) },
+        )
+        return
+    }
 
     LaunchedEffect(statusMessage) {
         val msg = statusMessage ?: return@LaunchedEffect
@@ -242,6 +257,7 @@ private fun PocketVaultRoot(
                     onNavigateToVaultHub = { selectedTab = PocketTab.VAULT.ordinal },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onLoadSampleData = { viewModel.loadSampleData() },
+                    onOpenRecurringHistory = { activeRecurringHistory = it },
                 )
                 PocketTab.SPENDING -> SpendingScreen(
                     state = state,
@@ -259,6 +275,7 @@ private fun PocketVaultRoot(
                     onDismissAlert = { viewModel.dismissAlert(it) },
                     onDismissAllAlerts = { viewModel.dismissAllAlerts() },
                     onRestoreDismissedAlerts = { viewModel.restoreDismissedAlerts() },
+                    onOpenRecurringHistory = { activeRecurringHistory = it },
                 )
                 PocketTab.WEALTH -> WealthScreen(
                     state = state,
@@ -273,6 +290,7 @@ private fun PocketVaultRoot(
                     downloadProgressPct = downloadProgressPct,
                     onConnectSimpleFin = { viewModel.connectSimpleFin(it) },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
+                    onSyncSimpleFinFullHistory = { viewModel.syncSimpleFinFullHistory() },
                     onDisconnectSimpleFin = { viewModel.disconnectSimpleFin() },
                     onAddManualAccount = { name, inst, type, cents ->
                         viewModel.addManualAccount(name, inst, type, cents)

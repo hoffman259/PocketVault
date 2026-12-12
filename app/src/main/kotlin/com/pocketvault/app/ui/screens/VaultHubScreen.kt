@@ -73,6 +73,7 @@ fun VaultHubScreen(
     downloadProgressPct: Int?,
     onConnectSimpleFin: (String) -> Unit,
     onSyncSimpleFin: () -> Unit,
+    onSyncSimpleFinFullHistory: () -> Unit = {},
     onDisconnectSimpleFin: () -> Unit,
     onAddManualAccount: (name: String, institution: String, type: AccountType, balanceCents: Long) -> Unit,
     onPickImportFiles: (targetAccountId: String) -> Unit,
@@ -188,15 +189,23 @@ fun VaultHubScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (state.isSimpleFinConnected) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = onSyncSimpleFin, enabled = !isBusy) {
                                 Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Sync Now")
                             }
-                            OutlinedButton(onClick = onDisconnectSimpleFin, enabled = !isBusy) {
-                                Text("Disconnect")
+                            OutlinedButton(onClick = onSyncSimpleFinFullHistory, enabled = !isBusy) {
+                                Text("Pull Full History")
                             }
+                        }
+                        Text(
+                            text = "Sync Now pulls the last 90 days. Pull Full History walks back in 85-day windows (up to 3 years) to fetch everything your bank exposes via SimpleFIN.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = onDisconnectSimpleFin, enabled = !isBusy) {
+                            Text("Disconnect SimpleFIN")
                         }
                     } else {
                         OutlinedTextField(

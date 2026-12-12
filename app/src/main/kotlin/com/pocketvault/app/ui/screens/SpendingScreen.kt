@@ -74,6 +74,7 @@ fun SpendingScreen(
     onDismissAlert: (alertId: String) -> Unit,
     onDismissAllAlerts: () -> Unit,
     onRestoreDismissedAlerts: () -> Unit,
+    onOpenRecurringHistory: (RecurringHistoryRequest) -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = selectedSubTab) {
@@ -110,7 +111,10 @@ fun SpendingScreen(
 
         when (selectedSubTab) {
             1 -> {
-                RecurringChargesContent(state = state)
+                RecurringChargesContent(
+                    state = state,
+                    onOpenRecurringHistory = onOpenRecurringHistory,
+                )
                 return
             }
             2 -> {
@@ -122,6 +126,7 @@ fun SpendingScreen(
                     onDismissAlert = onDismissAlert,
                     onDismissAllAlerts = onDismissAllAlerts,
                     onRestoreDismissedAlerts = onRestoreDismissedAlerts,
+                    onOpenRecurringHistory = onOpenRecurringHistory,
                 )
                 return
             }
@@ -136,7 +141,10 @@ fun SpendingScreen(
 }
 
 @Composable
-private fun RecurringChargesContent(state: VaultState) {
+private fun RecurringChargesContent(
+    state: VaultState,
+    onOpenRecurringHistory: (RecurringHistoryRequest) -> Unit,
+) {
     val recurring = state.recurringSummary
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -216,7 +224,18 @@ private fun RecurringChargesContent(state: VaultState) {
                 )
             }
             items(recurring.monthly, key = { it.id }) { item ->
-                RecurringChargeCard(item)
+                RecurringChargeCard(
+                    item = item,
+                    onClick = {
+                        onOpenRecurringHistory(
+                            RecurringHistoryRequest(
+                                merchantName = item.merchant,
+                                merchantKey = item.merchantKey,
+                                cadence = item.cadence,
+                            ),
+                        )
+                    },
+                )
             }
         }
 
@@ -230,17 +249,33 @@ private fun RecurringChargesContent(state: VaultState) {
                 )
             }
             items(recurring.yearly, key = { it.id }) { item ->
-                RecurringChargeCard(item)
+                RecurringChargeCard(
+                    item = item,
+                    onClick = {
+                        onOpenRecurringHistory(
+                            RecurringHistoryRequest(
+                                merchantName = item.merchant,
+                                merchantKey = item.merchantKey,
+                                cadence = item.cadence,
+                            ),
+                        )
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RecurringChargeCard(item: RecurringCharge) {
+private fun RecurringChargeCard(
+    item: RecurringCharge,
+    onClick: () -> Unit,
+) {
     val priceDelta = item.previousAmountCents?.let { item.latestAmountCents - it } ?: 0L
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(

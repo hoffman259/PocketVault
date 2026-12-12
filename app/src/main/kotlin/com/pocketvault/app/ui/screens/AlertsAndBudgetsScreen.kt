@@ -68,6 +68,7 @@ fun AlertsAndBudgetsScreen(
     onDismissAlert: (alertId: String) -> Unit = {},
     onDismissAllAlerts: () -> Unit = {},
     onRestoreDismissedAlerts: () -> Unit = {},
+    onOpenRecurringHistory: (RecurringHistoryRequest) -> Unit = {},
 ) {
     var showAddBudgetDialog by remember { mutableStateOf(false) }
     var inspectingAlert by remember { mutableStateOf<IncreasingSpendAlert?>(null) }
@@ -136,7 +137,20 @@ fun AlertsAndBudgetsScreen(
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { inspectingAlert = alert },
+                        .clickable {
+                            if (alert.type == IncreaseAlertType.SUBSCRIPTION_HIKE && !alert.merchantKey.isNullOrBlank()) {
+                                onOpenRecurringHistory(
+                                    RecurringHistoryRequest(
+                                        merchantName = alert.merchantName ?: alert.title,
+                                        merchantKey = alert.merchantKey,
+                                        cadence = alert.cadence ?: com.pocketvault.app.domain.analytics.RecurringCadence.MONTHLY,
+                                        alertId = alert.id,
+                                    ),
+                                )
+                            } else {
+                                inspectingAlert = alert
+                            }
+                        },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
