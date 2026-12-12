@@ -1,8 +1,19 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
 }
+
+val localProps = Properties().apply {
+  val f = rootProject.file("local.properties")
+  if (f.exists()) f.inputStream().use { load(it) }
+}
+
+fun signingProp(envKey: String, localKey: String): String? =
+  System.getenv(envKey)?.takeIf { it.isNotBlank() }
+    ?: localProps.getProperty(localKey)?.takeIf { it.isNotBlank() }
 
 android {
   namespace = "com.pocketvault.app"
@@ -11,18 +22,18 @@ android {
     applicationId = "com.pocketvault.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1.0"
+    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 3
+    versionName = "1.1.1"
   }
 
   signingConfigs {
-    val ksPath = System.getenv("POCKETVAULT_KEYSTORE_PATH")
+    val ksPath = signingProp("POCKETVAULT_KEYSTORE_PATH", "pocketvault.keystore.path")
     if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
       create("persistent") {
         storeFile = file(ksPath)
-        storePassword = System.getenv("POCKETVAULT_KEYSTORE_PASSWORD") ?: ""
-        keyAlias = System.getenv("POCKETVAULT_KEY_ALIAS") ?: "pocketvault"
-        keyPassword = System.getenv("POCKETVAULT_KEY_PASSWORD") ?: ""
+        storePassword = signingProp("POCKETVAULT_KEYSTORE_PASSWORD", "pocketvault.keystore.password") ?: ""
+        keyAlias = signingProp("POCKETVAULT_KEY_ALIAS", "pocketvault.key.alias") ?: "pocketvault"
+        keyPassword = signingProp("POCKETVAULT_KEY_PASSWORD", "pocketvault.key.password") ?: ""
       }
     }
   }

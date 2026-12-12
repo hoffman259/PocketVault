@@ -48,12 +48,12 @@ jobs:
           echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/pocketvault.jks"
           echo "POCKETVAULT_KEYSTORE_PATH=$RUNNER_TEMP/pocketvault.jks" >> "$GITHUB_ENV"
 
-      - name: Run unit tests & build debug APK
+      - name: Run unit tests & build APK
         env:
           POCKETVAULT_KEYSTORE_PASSWORD: ${{ secrets.POCKETVAULT_KEYSTORE_PASSWORD }}
           POCKETVAULT_KEY_ALIAS: ${{ secrets.POCKETVAULT_KEY_ALIAS }}
           POCKETVAULT_KEY_PASSWORD: ${{ secrets.POCKETVAULT_KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleDebug
+        run: ./gradlew testDebugUnitTest assembleDebug -PversionCode=$((100 + GITHUB_RUN_NUMBER))
 
       - name: Copy APK to friendly filename
         run: cp app/build/outputs/apk/debug/app-debug.apk PocketVault.apk
