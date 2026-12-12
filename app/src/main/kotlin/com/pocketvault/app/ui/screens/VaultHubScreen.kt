@@ -258,39 +258,11 @@ fun VaultHubScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    HorizontalDivider()
                     Text(
-                        text = if (state.hasGithubUpdateToken) {
-                            "Private-repo read-only GitHub token saved (encrypted)."
-                        } else {
-                            "For private GitHub repos, optionally save a read-only Contents token:"
-                        },
+                        text = "Your encrypted vault data is preserved automatically when installing updates.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (!state.hasGithubUpdateToken) {
-                        OutlinedTextField(
-                            value = githubTokenInput,
-                            onValueChange = { githubTokenInput = it },
-                            label = { Text("Optional Read-Only GitHub Token") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                onSaveGitHubUpdateSettings(state.githubUpdateRepo, githubTokenInput)
-                                githubTokenInput = ""
-                            },
-                            enabled = githubTokenInput.trim().length > 10,
-                        ) {
-                            Text("Save Token")
-                        }
-                    } else {
-                        TextButton(onClick = onClearGitHubUpdateToken) {
-                            Text("Remove Saved Token")
-                        }
-                    }
                 }
             }
         }
