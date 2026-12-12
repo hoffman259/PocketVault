@@ -135,6 +135,8 @@ object VaultSettingsKeys {
     const val AUTO_LOCK_MINUTES = "auto_lock_minutes"
     const val SAMPLE_DATA_LOADED = "sample_data_loaded"
     const val BIOMETRIC_ENABLED = "biometric_enabled"
+    const val GITHUB_UPDATE_REPO = "github_update_repo"
+    const val GITHUB_UPDATE_TOKEN = "github_update_token"
 }
 
 object DefaultCategories {

@@ -24,6 +24,8 @@ import com.pocketvault.app.data.model.RuleMatchType
 import com.pocketvault.app.data.model.Transaction
 import com.pocketvault.app.data.model.VaultSettingsKeys
 import com.pocketvault.app.data.sync.SimpleFinClient
+import com.pocketvault.app.data.update.AppUpdateInfo
+import com.pocketvault.app.data.update.AppUpdater
 import com.pocketvault.app.domain.analytics.BudgetProgress
 import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.domain.analytics.IncreasingSpendAlert
@@ -75,6 +77,12 @@ data class VaultState(
 
     val ollamaModel: String
         get() = settings[VaultSettingsKeys.OLLAMA_MODEL] ?: "llama3.2"
+
+    val githubUpdateRepo: String
+        get() = settings[VaultSettingsKeys.GITHUB_UPDATE_REPO] ?: AppUpdater.DEFAULT_REPO
+
+    val hasGithubUpdateToken: Boolean
+        get() = !settings[VaultSettingsKeys.GITHUB_UPDATE_TOKEN].isNullOrBlank()
 }
 
 data class PendingImportPreview(
@@ -86,13 +94,24 @@ data class PendingImportPreview(
     val headers: List<String> = emptyList(),
     val rawTabularRows: List<List<String>> = emptyList(),
     val columnMapping: ColumnMapping? = null,
+    val errorMessage: String? = null,
 )
+
+data class PendingBatchImportPreview(
+    val files: List<PendingImportPreview>,
+) {
+    val totalRows: Int get() = files.sumOf { it.rows.size }
+    val totalDuplicates: Int get() = files.sumOf { it.duplicateFingerprints.size }
+    val hasAnyPdf: Boolean get() = files.any { it.sourceType == ImportSourceType.PDF && !it.rawPdfText.isNullOrBlank() }
+    val allRows: List<ParsedRow> get() = files.flatMap { it.rows }
+}
 
 class VaultRepository(private val appContext: Context) {
 
     val security = VaultSecurityManager(appContext)
     val simpleFinClient = SimpleFinClient()
     val ollamaClient = OllamaClient()
+    val appUpdater = AppUpdater()
 
     private var db: VaultDatabase? = null
     private var activeKey: ByteArray? = null
@@ -609,6 +628,140 @@ class VaultRepository(private val appContext: Context) {
         }
         refreshState()
         Result.success("Ollama categorized $updated of ${uncategorized.size} unknown transactions.")
+    }
+
+    suspend fun previewImportBatch(
+        files: List<Pair<Uri, String>>,
+        targetAccountId: String,
+    ): Result<PendingBatchImportPreview> = withContext(Dispatchers.IO) {
+        if (db == null) return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val previews = files.map { (uri, name) ->
+                previewImportFile(uri, name, targetAccountId).getOrElse { err ->
+                    PendingImportPreview(
+                        fileName = name,
+                        sourceType = if (name.lowercase().endsWith(".pdf")) ImportSourceType.PDF else ImportSourceType.CSV,
+                        rows = emptyList(),
+                        duplicateFingerprints = emptySet(),
+                        errorMessage = err.message ?: "Failed to parse file",
+                    )
+                }
+            }
+            PendingBatchImportPreview(previews)
+        }
+    }
+
+    suspend fun reparseBatchPdfsWithOllama(
+        batch: PendingBatchImportPreview,
+        targetAccountId: String,
+    ): Result<PendingBatchImportPreview> = withContext(Dispatchers.IO) {
+        val current = _state.value
+        if (!current.isOllamaEnabled) {
+            return@withContext Result.failure(IllegalStateException("Enable local Ollama in Settings first"))
+        }
+        runCatching {
+            val updatedFiles = batch.files.map { file ->
+                if (file.sourceType == ImportSourceType.PDF && !file.rawPdfText.isNullOrBlank()) {
+                    reparsePdfWithOllama(file, targetAccountId).getOrDefault(file)
+                } else {
+                    file
+                }
+            }
+            PendingBatchImportPreview(updatedFiles)
+        }
+    }
+
+    suspend fun commitImportBatch(
+        batch: PendingBatchImportPreview,
+        targetAccountId: String,
+        invertAmounts: Boolean = false,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val seenFps = database.getExistingTransactionFingerprints().toMutableSet()
+            val userRules = database.getAllRules()
+            var totalInserted = 0
+            var totalDupes = 0
+            var filesImported = 0
+
+            for (file in batch.files) {
+                if (file.rows.isEmpty()) continue
+                val batchId = "imp_${UUID.randomUUID().toString().take(8)}"
+                var fileDupes = 0
+                val toInsert = file.rows.mapNotNull { row ->
+                    val amt = if (invertAmounts) -row.amountCents else row.amountCents
+                    val fp = TransactionFingerprint.compute(targetAccountId, row.postedDate, amt, row.rawDescription)
+                    if (!seenFps.add(fp)) {
+                        fileDupes++
+                        return@mapNotNull null
+                    }
+                    val cat = RulesCategorizer.categorize(
+                        merchant = row.merchant,
+                        rawDescription = row.rawDescription,
+                        amountCents = amt,
+                        userRules = userRules,
+                        sourceCategoryHint = row.sourceCategoryHint,
+                    )
+                    Transaction(
+                        id = "tx_${UUID.randomUUID().toString().take(12)}",
+                        fingerprint = fp,
+                        accountId = targetAccountId,
+                        postedDate = row.postedDate,
+                        amountCents = amt,
+                        merchant = row.merchant,
+                        rawDescription = row.rawDescription,
+                        categoryId = cat.categoryId,
+                        isTransfer = cat.isTransfer,
+                        importBatchId = batchId,
+                    )
+                }
+                val inserted = database.insertTransactions(toInsert)
+                database.insertImportBatch(
+                    ImportBatch(
+                        id = batchId,
+                        fileName = file.fileName,
+                        sourceType = file.sourceType,
+                        importedAtEpochMs = System.currentTimeMillis(),
+                        rowCount = inserted,
+                        duplicateCount = fileDupes,
+                    ),
+                )
+                totalInserted += inserted
+                totalDupes += fileDupes
+                filesImported++
+            }
+            refreshState()
+            "Imported $totalInserted transactions from $filesImported file(s) ($totalDupes duplicates skipped)."
+        }
+    }
+
+    // --- In-App GitHub Releases Updater ---
+    suspend fun saveGitHubUpdateSettings(repoSlug: String, token: String?) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val cleanRepo = repoSlug.trim().ifBlank { AppUpdater.DEFAULT_REPO }
+        database.putSetting(VaultSettingsKeys.GITHUB_UPDATE_REPO, cleanRepo)
+        if (!token.isNullOrBlank()) {
+            database.putSetting(VaultSettingsKeys.GITHUB_UPDATE_TOKEN, token.trim())
+        }
+        refreshState()
+    }
+
+    suspend fun clearGitHubUpdateToken() = withContext(Dispatchers.IO) {
+        db?.removeSetting(VaultSettingsKeys.GITHUB_UPDATE_TOKEN)
+        refreshState()
+    }
+
+    suspend fun checkForAppUpdate(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
+        val repo = db?.getSetting(VaultSettingsKeys.GITHUB_UPDATE_REPO) ?: AppUpdater.DEFAULT_REPO
+        val token = db?.getSetting(VaultSettingsKeys.GITHUB_UPDATE_TOKEN)
+        appUpdater.checkForUpdate(repoSlug = repo, githubToken = token)
+    }
+
+    suspend fun downloadAndInstallUpdate(updateInfo: AppUpdateInfo): Result<String> = withContext(Dispatchers.IO) {
+        val token = db?.getSetting(VaultSettingsKeys.GITHUB_UPDATE_TOKEN)
+        appUpdater.downloadAndInstallApk(appContext, updateInfo, token).map {
+            "Downloaded ${updateInfo.apkAssetName}. Follow the Android prompt to update."
+        }
     }
 
     // --- Encrypted Backup Export ---

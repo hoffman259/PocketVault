@@ -226,4 +226,12 @@ class PocketVaultCoreTest {
         assertTrue(client.validateLocalEndpoint("http://localhost:11434").isSuccess)
         assertTrue(client.validateLocalEndpoint("http://example.com:11434").isFailure)
     }
+
+    @Test
+    fun appUpdaterComparesSemverTagsAccurately() {
+        assertTrue(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.1.0", "1.0.0"))
+        assertTrue(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.2.0", "1.1.0"))
+        assertFalse(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.1.0", "1.1.0"))
+        assertFalse(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.0.0", "1.1.0"))
+    }
 }

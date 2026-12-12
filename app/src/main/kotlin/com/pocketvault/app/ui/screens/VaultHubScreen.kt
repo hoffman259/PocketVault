@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -25,12 +26,14 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,23 +55,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.pocketvault.app.data.PendingImportPreview
+import com.pocketvault.app.BuildConfig
+import com.pocketvault.app.data.PendingBatchImportPreview
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.model.AccountType
-import com.pocketvault.app.data.model.ImportSourceType
+import com.pocketvault.app.data.update.AppUpdateInfo
 import com.pocketvault.app.ui.components.MoneyFormat
 
 @Composable
 fun VaultHubScreen(
     state: VaultState,
     isBusy: Boolean,
-    pendingImport: PendingImportPreview?,
+    pendingImport: PendingBatchImportPreview?,
     ollamaModels: List<String>,
+    updateInfo: AppUpdateInfo?,
     onConnectSimpleFin: (String) -> Unit,
     onSyncSimpleFin: () -> Unit,
     onDisconnectSimpleFin: () -> Unit,
     onAddManualAccount: (name: String, institution: String, type: AccountType, balanceCents: Long) -> Unit,
-    onPickImportFile: (targetAccountId: String) -> Unit,
+    onPickImportFiles: (targetAccountId: String) -> Unit,
     onReparsePdfWithOllama: (targetAccountId: String) -> Unit,
     onCommitImport: (targetAccountId: String, invertAmounts: Boolean) -> Unit,
     onDismissImportPreview: () -> Unit,
@@ -76,6 +81,10 @@ fun VaultHubScreen(
     onSaveOllama: (enabled: Boolean, baseUrl: String, model: String) -> Unit,
     onTestOllama: (baseUrl: String) -> Unit,
     onRunOllamaCategorizer: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit,
+    onSaveGitHubUpdateSettings: (repoSlug: String, token: String?) -> Unit,
+    onClearGitHubUpdateToken: () -> Unit,
     onLoadSampleData: () -> Unit,
     onClearSampleData: () -> Unit,
     onToggleBiometrics: (Boolean) -> Unit,
@@ -85,11 +94,14 @@ fun VaultHubScreen(
     var setupToken by remember { mutableStateOf("") }
     var showAddAccountDialog by remember { mutableStateOf(false) }
     var selectedImportAccountId by remember(state.accounts) {
-        mutableStateOf(state.accounts.firstOrNull()?.id ?: "acct_default_import")
+        mutableStateOf(
+            state.accounts.firstOrNull()?.id ?: "acct_default_import",
+        )
     }
     var ollamaEnabled by remember(state.isOllamaEnabled) { mutableStateOf(state.isOllamaEnabled) }
     var ollamaUrl by remember(state.ollamaUrl) { mutableStateOf(state.ollamaUrl) }
     var ollamaModel by remember(state.ollamaModel) { mutableStateOf(state.ollamaModel) }
+    var githubTokenInput by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -100,7 +112,63 @@ fun VaultHubScreen(
             Text("Vault & Connections", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
 
-        // 1. SimpleFIN Bridge Live Bank & Investment Sync
+        // 1. Batch Document Importer (CSV / Excel / PDF) with Account Picker
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Batch Import Statements (PDF, CSV, Excel)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "Select one or multiple PDF statements, CSVs, or .xlsx files directly from your phone. Everything is parsed on-device with automatic deduplication.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.accounts.isNotEmpty()) {
+                        Text(
+                            text = "Import into account:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.accounts, key = { it.id }) { acct ->
+                                FilterChip(
+                                    selected = selectedImportAccountId == acct.id,
+                                    onClick = { selectedImportAccountId = acct.id },
+                                    label = { Text("${acct.name} (${acct.type.label})") },
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Tip: Add your checking or credit card account first so statements stay organized.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { onPickImportFiles(selectedImportAccountId) },
+                            enabled = !isBusy,
+                        ) {
+                            Text("Choose Files")
+                        }
+                        OutlinedButton(onClick = { showAddAccountDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Account")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. SimpleFIN Bridge Live Bank & Investment Sync
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -152,7 +220,7 @@ fun VaultHubScreen(
             }
         }
 
-        // 2. Document Importer (CSV / Excel / PDF)
+        // 3. In-App Updates (GitHub Releases)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -160,42 +228,74 @@ fun VaultHubScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.FileUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text("Import Statements (CSV, Excel, PDF)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("App Updates (v${BuildConfig.VERSION_NAME})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        text = "Load bank CSVs, .xlsx exports, or monthly PDF statements directly on-device with automatic duplicate detection.",
+                        text = "Check GitHub Releases and install updates in one tap without manually browsing for APKs.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (state.accounts.isNotEmpty()) {
-                        val targetName = state.accounts.firstOrNull { it.id == selectedImportAccountId }?.name
-                            ?: state.accounts.first().name
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = onCheckForUpdates, enabled = !isBusy) {
+                            Text("Check for Updates")
+                        }
+                        if (updateInfo != null && updateInfo.isUpdateAvailable) {
+                            FilledTonalButton(onClick = onDownloadAndInstallUpdate, enabled = !isBusy) {
+                                Text("Install ${updateInfo.latestTag}")
+                            }
+                        }
+                    }
+                    if (updateInfo != null) {
                         Text(
-                            text = "Target account: $targetName",
+                            text = if (updateInfo.isUpdateAvailable) {
+                                "New release ready: ${updateInfo.releaseName} (${updateInfo.apkSizeBytes / (1024 * 1024)} MB)"
+                            } else {
+                                "Up to date (${updateInfo.latestTag})"
+                            },
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { onPickImportFile(selectedImportAccountId) },
-                            enabled = !isBusy,
+                    HorizontalDivider()
+                    Text(
+                        text = if (state.hasGithubUpdateToken) {
+                            "Private-repo read-only GitHub token saved (encrypted)."
+                        } else {
+                            "For private GitHub repos, optionally save a read-only Contents token:"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!state.hasGithubUpdateToken) {
+                        OutlinedTextField(
+                            value = githubTokenInput,
+                            onValueChange = { githubTokenInput = it },
+                            label = { Text("Optional Read-Only GitHub Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                onSaveGitHubUpdateSettings(state.githubUpdateRepo, githubTokenInput)
+                                githubTokenInput = ""
+                            },
+                            enabled = githubTokenInput.trim().length > 10,
                         ) {
-                            Text("Choose File")
+                            Text("Save Token")
                         }
-                        OutlinedButton(onClick = { showAddAccountDialog = true }) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Manual Account")
+                    } else {
+                        TextButton(onClick = onClearGitHubUpdateToken) {
+                            Text("Remove Saved Token")
                         }
                     }
                 }
             }
         }
 
-        // 3. Optional Local AI (Ollama on Home Wi-Fi)
+        // 4. Optional Local AI (Ollama on Home Wi-Fi)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -265,7 +365,7 @@ fun VaultHubScreen(
             }
         }
 
-        // 4. Sample Data Toggle
+        // 5. Sample Data Toggle
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -296,7 +396,7 @@ fun VaultHubScreen(
             }
         }
 
-        // 5. Privacy, Biometrics & Encrypted Backup
+        // 6. Privacy, Biometrics & Encrypted Backup
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -339,7 +439,7 @@ fun VaultHubScreen(
             }
         }
 
-        // 6. Custom Rules List
+        // 7. Custom Rules List
         if (state.userRules.isNotEmpty()) {
             item {
                 Text("Your Custom Categorization Rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -370,32 +470,58 @@ fun VaultHubScreen(
         }
     }
 
-    // Import Preview Dialog
+    // Batch Import Preview Dialog
     if (pendingImport != null) {
-        var invertAmounts by remember(pendingImport.fileName) { mutableStateOf(false) }
+        var invertAmounts by remember(pendingImport) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = onDismissImportPreview,
-            title = { Text("Import Preview: ${pendingImport.fileName}") },
+            title = { Text("Batch Import (${pendingImport.files.size} file${if (pendingImport.files.size == 1) "" else "s"})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Found ${pendingImport.rows.size} transactions (${pendingImport.duplicateFingerprints.size} already in vault and will be skipped).",
+                        text = "Extracted ${pendingImport.totalRows} transactions (${pendingImport.totalDuplicates} duplicates will be skipped).",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    // Per-file summary
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        pendingImport.files.take(6).forEach { f ->
+                            val detail = if (f.errorMessage != null) {
+                                "Error: ${f.errorMessage}"
+                            } else {
+                                "${f.rows.size} rows"
+                            }
+                            Text(
+                                text = "• ${f.fileName} ($detail)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (f.errorMessage != null || f.rows.isEmpty()) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        if (pendingImport.files.size > 6) {
+                            Text(
+                                text = "+ ${pendingImport.files.size - 6} more file(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = invertAmounts, onCheckedChange = { invertAmounts = it })
                         Text("Invert +/- signs (e.g. credit card CSV)", style = MaterialTheme.typography.bodySmall)
                     }
-                    if (pendingImport.sourceType == ImportSourceType.PDF && state.isOllamaEnabled) {
+                    if (pendingImport.hasAnyPdf && state.isOllamaEnabled) {
                         OutlinedButton(
                             onClick = { onReparsePdfWithOllama(selectedImportAccountId) },
                             enabled = !isBusy,
                         ) {
-                            Text("Re-parse PDF with Local Ollama")
+                            Text("Re-parse PDFs with Local Ollama")
                         }
                     }
-                    LazyColumn(modifier = Modifier.height(200.dp)) {
-                        items(pendingImport.rows.take(25)) { row ->
+                    LazyColumn(modifier = Modifier.height(170.dp)) {
+                        items(pendingImport.allRows.take(30)) { row ->
                             val amt = if (invertAmounts) -row.amountCents else row.amountCents
                             Row(
                                 modifier = Modifier
@@ -416,8 +542,8 @@ fun VaultHubScreen(
             confirmButton = {
                 TextButton(
                     onClick = { onCommitImport(selectedImportAccountId, invertAmounts) },
-                    enabled = pendingImport.rows.isNotEmpty() && !isBusy,
-                ) { Text("Import") }
+                    enabled = pendingImport.totalRows > 0 && !isBusy,
+                ) { Text("Import All") }
             },
             dismissButton = {
                 TextButton(onClick = onDismissImportPreview) { Text("Cancel") }

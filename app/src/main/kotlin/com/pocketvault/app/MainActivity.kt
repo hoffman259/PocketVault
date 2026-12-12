@@ -124,6 +124,7 @@ private fun PocketVaultRoot(
     val statusMessage by viewModel.statusMessage.collectAsState()
     val pendingImport by viewModel.pendingImport.collectAsState()
     val ollamaModels by viewModel.ollamaModels.collectAsState()
+    val updateInfo by viewModel.updateInfo.collectAsState()
 
     if (!state.isUnlocked) {
         VaultLockScreen(
@@ -152,12 +153,12 @@ private fun PocketVaultRoot(
         viewModel.clearStatusMessage()
     }
 
-    val openDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            val fileName = resolveFileName(uri)
-            viewModel.previewImport(uri, fileName, importAccountTarget)
+    val openDocsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val files = uris.map { uri -> uri to resolveFileName(uri) }
+            viewModel.previewImportBatch(files, importAccountTarget)
         }
     }
 
@@ -225,15 +226,16 @@ private fun PocketVaultRoot(
                     isBusy = isBusy,
                     pendingImport = pendingImport,
                     ollamaModels = ollamaModels,
+                    updateInfo = updateInfo,
                     onConnectSimpleFin = { viewModel.connectSimpleFin(it) },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onDisconnectSimpleFin = { viewModel.disconnectSimpleFin() },
                     onAddManualAccount = { name, inst, type, cents ->
                         viewModel.addManualAccount(name, inst, type, cents)
                     },
-                    onPickImportFile = { acctId ->
+                    onPickImportFiles = { acctId ->
                         importAccountTarget = acctId
-                        openDocLauncher.launch(
+                        openDocsLauncher.launch(
                             arrayOf(
                                 "text/csv",
                                 "text/comma-separated-values",
@@ -251,6 +253,10 @@ private fun PocketVaultRoot(
                     onSaveOllama = { enabled, url, model -> viewModel.saveOllamaSettings(enabled, url, model) },
                     onTestOllama = { viewModel.testOllama(it) },
                     onRunOllamaCategorizer = { viewModel.runOllamaCategorizer() },
+                    onCheckForUpdates = { viewModel.checkForUpdates() },
+                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                    onSaveGitHubUpdateSettings = { repo, token -> viewModel.saveGitHubUpdateSettings(repo, token) },
+                    onClearGitHubUpdateToken = { viewModel.clearGitHubUpdateToken() },
                     onLoadSampleData = { viewModel.loadSampleData() },
                     onClearSampleData = { viewModel.clearSampleData() },
                     onToggleBiometrics = { viewModel.toggleBiometrics(it) },

@@ -11,12 +11,28 @@ android {
     applicationId = "com.pocketvault.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = 2
+    versionName = "1.1.0"
+  }
+
+  signingConfigs {
+    val ksPath = System.getenv("POCKETVAULT_KEYSTORE_PATH")
+    if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+      create("persistent") {
+        storeFile = file(ksPath)
+        storePassword = System.getenv("POCKETVAULT_KEYSTORE_PASSWORD") ?: ""
+        keyAlias = System.getenv("POCKETVAULT_KEY_ALIAS") ?: "pocketvault"
+        keyPassword = System.getenv("POCKETVAULT_KEY_PASSWORD") ?: ""
+      }
+    }
   }
 
   buildTypes {
+    debug {
+      signingConfigs.findByName("persistent")?.let { signingConfig = it }
+    }
     release {
+      signingConfigs.findByName("persistent")?.let { signingConfig = it }
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }

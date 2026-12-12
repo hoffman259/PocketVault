@@ -5,12 +5,13 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.pocketvault.app.PocketVaultApp
-import com.pocketvault.app.data.PendingImportPreview
+import com.pocketvault.app.data.PendingBatchImportPreview
 import com.pocketvault.app.data.VaultRepository
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.model.AccountType
 import com.pocketvault.app.data.model.RuleMatchType
 import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.data.update.AppUpdateInfo
 import com.pocketvault.app.domain.analytics.Timeframe
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +28,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
-    private val _pendingImport = MutableStateFlow<PendingImportPreview?>(null)
-    val pendingImport: StateFlow<PendingImportPreview?> = _pendingImport.asStateFlow()
+    private val _pendingImport = MutableStateFlow<PendingBatchImportPreview?>(null)
+    val pendingImport: StateFlow<PendingBatchImportPreview?> = _pendingImport.asStateFlow()
 
     private val _ollamaModels = MutableStateFlow<List<String>>(emptyList())
     val ollamaModels: StateFlow<List<String>> = _ollamaModels.asStateFlow()
+
+    private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
+    val updateInfo: StateFlow<AppUpdateInfo?> = _updateInfo.asStateFlow()
 
     fun clearStatusMessage() {
         _statusMessage.value = null
@@ -133,10 +137,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun previewImport(uri: Uri, fileName: String, accountId: String) {
+    fun previewImportBatch(files: List<Pair<Uri, String>>, accountId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.previewImportFile(uri, fileName, accountId)
+            val res = repository.previewImportBatch(files, accountId)
             _isBusy.value = false
             res.onSuccess { _pendingImport.value = it }
                 .onFailure { _statusMessage.value = "Import preview failed: ${it.message}" }
@@ -147,11 +151,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val current = _pendingImport.value ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.reparsePdfWithOllama(current, accountId)
+            val res = repository.reparseBatchPdfsWithOllama(current, accountId)
             _isBusy.value = false
             res.onSuccess {
                 _pendingImport.value = it
-                _statusMessage.value = "Ollama extracted ${it.rows.size} transactions."
+                _statusMessage.value = "Ollama extracted ${it.totalRows} total transactions."
             }.onFailure {
                 _statusMessage.value = "Ollama parse failed: ${it.message}"
             }
@@ -162,11 +166,54 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val preview = _pendingImport.value ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.commitImport(preview, accountId, invertAmounts)
+            val res = repository.commitImportBatch(preview, accountId, invertAmounts)
             _isBusy.value = false
             _pendingImport.value = null
             res.onSuccess { _statusMessage.value = it }
                 .onFailure { _statusMessage.value = "Import failed: ${it.message}" }
+        }
+    }
+
+    fun checkForUpdates() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.checkForAppUpdate()
+            _isBusy.value = false
+            res.onSuccess { info ->
+                _updateInfo.value = info
+                _statusMessage.value = if (info.isUpdateAvailable) {
+                    "Update available: ${info.releaseName}"
+                } else {
+                    "You're on the latest version (${info.latestTag})."
+                }
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Could not check for updates"
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = _updateInfo.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.downloadAndInstallUpdate(info)
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Update failed: ${it.message}" }
+        }
+    }
+
+    fun saveGitHubUpdateSettings(repoSlug: String, token: String?) {
+        viewModelScope.launch {
+            repository.saveGitHubUpdateSettings(repoSlug, token)
+            _statusMessage.value = "Update settings saved."
+        }
+    }
+
+    fun clearGitHubUpdateToken() {
+        viewModelScope.launch {
+            repository.clearGitHubUpdateToken()
+            _statusMessage.value = "GitHub token removed."
         }
     }
 
