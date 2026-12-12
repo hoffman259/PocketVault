@@ -37,6 +37,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +70,7 @@ fun VaultHubScreen(
     pendingImport: PendingBatchImportPreview?,
     ollamaModels: List<String>,
     updateInfo: AppUpdateInfo?,
+    downloadProgressPct: Int?,
     onConnectSimpleFin: (String) -> Unit,
     onSyncSimpleFin: () -> Unit,
     onDisconnectSimpleFin: () -> Unit,
@@ -245,6 +247,19 @@ fun VaultHubScreen(
                             FilledTonalButton(onClick = onDownloadAndInstallUpdate, enabled = !isBusy) {
                                 Text("Install ${updateInfo.latestTag}")
                             }
+                        }
+                    }
+                    if (downloadProgressPct != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Downloading update… $downloadProgressPct%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            LinearProgressIndicator(
+                                progress = { downloadProgressPct / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                     if (updateInfo != null) {

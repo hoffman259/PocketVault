@@ -37,6 +37,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateInfo = MutableStateFlow<AppUpdateInfo?>(null)
     val updateInfo: StateFlow<AppUpdateInfo?> = _updateInfo.asStateFlow()
 
+    private val _downloadProgressPct = MutableStateFlow<Int?>(null)
+    val downloadProgressPct: StateFlow<Int?> = _downloadProgressPct.asStateFlow()
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
@@ -201,14 +204,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadAndInstallUpdate() {
+    fun downloadAndInstallUpdate(onApkReady: (java.io.File) -> Boolean) {
         val info = _updateInfo.value ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.downloadAndInstallUpdate(info)
+            _downloadProgressPct.value = 0
+            val res = repository.downloadUpdateApk(info) { pct ->
+                _downloadProgressPct.value = pct
+            }
+            _downloadProgressPct.value = null
             _isBusy.value = false
-            res.onSuccess { _statusMessage.value = it }
-                .onFailure { _statusMessage.value = "Update failed: ${it.message}" }
+            res.onSuccess { apkFile ->
+                val startedInstaller = onApkReady(apkFile)
+                _statusMessage.value = if (startedInstaller) {
+                    "Opening Android installer for ${info.latestTag}..."
+                } else {
+                    "Enable 'Allow from this source' for PocketVault, then tap Install again."
+                }
+            }.onFailure {
+                _statusMessage.value = "Update download failed: ${it.message}"
+            }
         }
     }
 

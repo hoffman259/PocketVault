@@ -51,10 +51,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.domain.analytics.RecurringCharge
 import com.pocketvault.app.domain.analytics.Timeframe
 import com.pocketvault.app.ui.components.DonutChart
 import com.pocketvault.app.ui.components.DonutSlice
 import com.pocketvault.app.ui.components.MoneyFormat
+import com.pocketvault.app.ui.theme.CoralAlert
 import com.pocketvault.app.ui.theme.PositiveGreen
 import kotlin.math.roundToInt
 
@@ -83,6 +85,11 @@ fun SpendingScreen(
             Tab(
                 selected = selectedSubTab == 1,
                 onClick = { onSelectSubTab(1) },
+                text = { Text("Recurring") },
+            )
+            Tab(
+                selected = selectedSubTab == 2,
+                onClick = { onSelectSubTab(2) },
                 text = {
                     if (state.increasingAlerts.isNotEmpty()) {
                         BadgedBox(
@@ -92,26 +99,32 @@ fun SpendingScreen(
                                 }
                             },
                         ) {
-                            Text("Alerts & Budgets", modifier = Modifier.padding(end = 10.dp))
+                            Text("Alerts", modifier = Modifier.padding(end = 10.dp))
                         }
                     } else {
-                        Text("Alerts & Budgets")
+                        Text("Alerts")
                     }
                 },
             )
         }
 
-        if (selectedSubTab == 1) {
-            AlertsAndBudgetsScreen(
-                state = state,
-                onSaveBudget = onSaveBudget,
-                onDeleteBudget = onDeleteBudget,
-                onMarkAsTransfer = onMarkAsTransfer,
-                onDismissAlert = onDismissAlert,
-                onDismissAllAlerts = onDismissAllAlerts,
-                onRestoreDismissedAlerts = onRestoreDismissedAlerts,
-            )
-            return
+        when (selectedSubTab) {
+            1 -> {
+                RecurringChargesContent(state = state)
+                return
+            }
+            2 -> {
+                AlertsAndBudgetsScreen(
+                    state = state,
+                    onSaveBudget = onSaveBudget,
+                    onDeleteBudget = onDeleteBudget,
+                    onMarkAsTransfer = onMarkAsTransfer,
+                    onDismissAlert = onDismissAlert,
+                    onDismissAllAlerts = onDismissAllAlerts,
+                    onRestoreDismissedAlerts = onRestoreDismissedAlerts,
+                )
+                return
+            }
         }
 
         SpendingBreakdownContent(
@@ -119,6 +132,160 @@ fun SpendingScreen(
             onSelectTimeframe = onSelectTimeframe,
             onRecategorize = onRecategorize,
         )
+    }
+}
+
+@Composable
+private fun RecurringChargesContent(state: VaultState) {
+    val recurring = state.recurringSummary
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "Recurring Spend Estimate",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text(
+                                "Monthly Equivalent",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                            Text(
+                                MoneyFormat.format(recurring.totalMonthlyEquivalentCents),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "Yearly Total",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                            Text(
+                                MoneyFormat.format(recurring.totalAnnualCents, wholeDollars = true),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recurring.monthly.isEmpty() && recurring.yearly.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Text(
+                        text = "No recurring monthly or yearly charges detected yet. Sync accounts or import 2+ months of statements to detect recurring bills automatically.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        }
+
+        if (recurring.monthly.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Monthly Charges (${recurring.monthly.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            items(recurring.monthly, key = { it.id }) { item ->
+                RecurringChargeCard(item)
+            }
+        }
+
+        if (recurring.yearly.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Yearly Charges (${recurring.yearly.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            items(recurring.yearly, key = { it.id }) { item ->
+                RecurringChargeCard(item)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecurringChargeCard(item: RecurringCharge) {
+    val priceDelta = item.previousAmountCents?.let { item.latestAmountCents - it } ?: 0L
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.merchant, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "${item.categoryName} • Last: ${item.lastChargedDate} • Next: ${item.nextExpectedDate}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!item.accountLabel.isNullOrBlank()) {
+                    Text(
+                        text = "Account: ${item.accountLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = MoneyFormat.format(item.latestAmountCents) + if (item.cadence.name == "MONTHLY") "/mo" else "/yr",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (priceDelta > 100L) {
+                    Text(
+                        text = "↑ +${MoneyFormat.format(priceDelta)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CoralAlert,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    Text(
+                        text = "${MoneyFormat.format(item.estimatedAnnualCents, wholeDollars = true)}/yr",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 

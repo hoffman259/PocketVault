@@ -228,6 +228,25 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun recurringDetectorFindsMonthlyAndYearlyCharges() {
+        val accts = listOf(Account("a1", null, "Savor (...4821)", "Capital One", AccountType.CREDIT_CARD, 0L))
+        val txs = listOf(
+            Transaction("m1", null, "f1", "a1", LocalDate.of(2026, 3, 5), -1_549L, "Netflix", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("m2", null, "f2", "a1", LocalDate.of(2026, 4, 5), -1_549L, "Netflix", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("m3", null, "f3", "a1", LocalDate.of(2026, 5, 5), -2_299L, "Netflix", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("y1", null, "f4", "a1", LocalDate.of(2025, 6, 10), -13_900L, "Amazon Prime", "AMAZON PRIME MEMBERSHIP", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("y2", null, "f5", "a1", LocalDate.of(2026, 6, 10), -13_900L, "Amazon Prime", "AMAZON PRIME MEMBERSHIP", DefaultCategories.SUBSCRIPTIONS),
+        )
+        val summary = FinanceAnalyticsEngine.detectRecurringCharges(txs, DefaultCategories.all, accts)
+        assertEquals(1, summary.monthly.size)
+        assertEquals("Netflix", summary.monthly[0].merchant)
+        assertEquals("Capital One ••••4821", summary.monthly[0].accountLabel)
+        assertEquals(1, summary.yearly.size)
+        assertEquals("Amazon Prime", summary.yearly[0].merchant)
+        assertEquals(2_299L * 12L + 13_900L, summary.totalAnnualCents)
+    }
+
+    @Test
     fun accountTypeInferenceHandlesSavor529And401k() {
         assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
         assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))

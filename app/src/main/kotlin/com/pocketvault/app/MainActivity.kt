@@ -70,6 +70,10 @@ class MainActivity : FragmentActivity() {
                         launchBiometricPrompt(title, subtitle, onSuccess, onError)
                     },
                     resolveFileName = { uri -> queryDisplayName(uri) },
+                    onInstallApkFile = { apkFile ->
+                        (application as PocketVaultApp).repository.appUpdater
+                            .launchInstallerOrPermissionSettings(this, apkFile)
+                    },
                 )
             }
         }
@@ -123,6 +127,7 @@ private fun PocketVaultRoot(
     viewModel: VaultViewModel = viewModel(),
     onPromptBiometric: (title: String, subtitle: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
     resolveFileName: (Uri) -> String,
+    onInstallApkFile: (java.io.File) -> Boolean,
 ) {
     val state by viewModel.state.collectAsState()
     val isBusy by viewModel.isBusy.collectAsState()
@@ -130,6 +135,7 @@ private fun PocketVaultRoot(
     val pendingImport by viewModel.pendingImport.collectAsState()
     val ollamaModels by viewModel.ollamaModels.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
+    val downloadProgressPct by viewModel.downloadProgressPct.collectAsState()
 
     if (!state.isUnlocked) {
         VaultLockScreen(
@@ -226,7 +232,7 @@ private fun PocketVaultRoot(
                 PocketTab.OVERVIEW -> OverviewScreen(
                     state = state,
                     onNavigateToAlerts = {
-                        spendingSubTab = 1
+                        spendingSubTab = 2
                         selectedTab = PocketTab.SPENDING.ordinal
                     },
                     onNavigateToSpending = {
@@ -264,6 +270,7 @@ private fun PocketVaultRoot(
                     pendingImport = pendingImport,
                     ollamaModels = ollamaModels,
                     updateInfo = updateInfo,
+                    downloadProgressPct = downloadProgressPct,
                     onConnectSimpleFin = { viewModel.connectSimpleFin(it) },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onDisconnectSimpleFin = { viewModel.disconnectSimpleFin() },
@@ -291,7 +298,9 @@ private fun PocketVaultRoot(
                     onTestOllama = { viewModel.testOllama(it) },
                     onRunOllamaCategorizer = { viewModel.runOllamaCategorizer() },
                     onCheckForUpdates = { viewModel.checkForUpdates() },
-                    onDownloadAndInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+                    onDownloadAndInstallUpdate = {
+                        viewModel.downloadAndInstallUpdate(onApkReady = onInstallApkFile)
+                    },
                     onSaveGitHubUpdateSettings = { repo, token -> viewModel.saveGitHubUpdateSettings(repo, token) },
                     onClearGitHubUpdateToken = { viewModel.clearGitHubUpdateToken() },
                     onLoadSampleData = { viewModel.loadSampleData() },

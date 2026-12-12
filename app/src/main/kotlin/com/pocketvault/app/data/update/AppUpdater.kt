@@ -2,6 +2,8 @@ package com.pocketvault.app.data.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.pocketvault.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -100,10 +102,11 @@ class AppUpdater(
         }
     }
 
-    suspend fun downloadAndInstallApk(
+    suspend fun downloadApk(
         context: Context,
         updateInfo: AppUpdateInfo,
         githubToken: String? = null,
+        onProgress: (Int) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
@@ -116,7 +119,7 @@ class AppUpdater(
                 .header("User-Agent", "PocketVault-Android")
             if (useApiAsset) {
                 reqBuilder
-                    .header("Authorization", "Bearer ${githubToken!!.trim()}")
+                    .header("Authorization", "Bearer ${githubToken.trim()}")
                     .header("Accept", "application/octet-stream")
             }
 
@@ -125,9 +128,25 @@ class AppUpdater(
                     error("APK download failed (HTTP ${resp.code})")
                 }
                 val body = resp.body ?: error("Empty APK response")
+                val totalBytes = body.contentLength().takeIf { it > 0L } ?: updateInfo.apkSizeBytes
+                var downloaded = 0L
+                var lastPct = -1
+                val buffer = ByteArray(16 * 1024)
                 destFile.outputStream().use { out ->
                     body.byteStream().use { input ->
-                        input.copyTo(out)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            out.write(buffer, 0, read)
+                            downloaded += read
+                            if (totalBytes > 0L) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -135,18 +154,22 @@ class AppUpdater(
             require(destFile.length() > 100_000L) {
                 "Downloaded APK is unexpectedly small (${destFile.length()} bytes)"
             }
-
-            withContext(Dispatchers.Main) {
-                launchApkInstaller(context, destFile)
-            }
             destFile
         }
     }
 
-    private fun launchApkInstaller(context: Context, apkFile: File) {
+    fun launchInstallerOrPermissionSettings(activityContext: Context, apkFile: File): Boolean {
+        if (!activityContext.packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${activityContext.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activityContext.startActivity(settingsIntent)
+            return false
+        }
         val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
+            activityContext,
+            "${activityContext.packageName}.fileprovider",
             apkFile,
         )
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -154,7 +177,8 @@ class AppUpdater(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        activityContext.startActivity(intent)
+        return true
     }
 
     companion object {

@@ -61,6 +61,32 @@ data class IncreasingSpendAlert(
     val transactionId: String? = null,
 )
 
+enum class RecurringCadence(val label: String) {
+    MONTHLY("Monthly"),
+    YEARLY("Yearly"),
+}
+
+data class RecurringCharge(
+    val id: String,
+    val merchant: String,
+    val categoryName: String,
+    val accountLabel: String?,
+    val cadence: RecurringCadence,
+    val latestAmountCents: Long,
+    val previousAmountCents: Long?,
+    val estimatedAnnualCents: Long,
+    val lastChargedDate: LocalDate,
+    val nextExpectedDate: LocalDate,
+    val occurrenceCount: Int,
+)
+
+data class RecurringSummary(
+    val monthly: List<RecurringCharge> = emptyList(),
+    val yearly: List<RecurringCharge> = emptyList(),
+    val totalMonthlyEquivalentCents: Long = 0L,
+    val totalAnnualCents: Long = 0L,
+)
+
 data class MonthlyCashFlow(
     val month: YearMonth,
     val incomeCents: Long,
@@ -323,6 +349,110 @@ object FinanceAnalyticsEngine {
                     IncreaseAlertType.ANOMALY -> 1
                 }
             }.thenByDescending { it.deltaCents },
+        )
+    }
+
+    fun detectRecurringCharges(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        accounts: List<Account> = emptyList(),
+    ): RecurringSummary {
+        val catMap = categories.associateBy { it.id }
+        val accountMap = accounts.associateBy { it.id }
+        val recurringFriendlyCats = setOf(
+            com.pocketvault.app.data.model.DefaultCategories.SUBSCRIPTIONS,
+            com.pocketvault.app.data.model.DefaultCategories.UTILITIES,
+            com.pocketvault.app.data.model.DefaultCategories.INSURANCE,
+            com.pocketvault.app.data.model.DefaultCategories.HOUSING,
+        )
+
+        val expenses = transactions.filter { tx ->
+            !tx.isTransfer &&
+                tx.amountCents < 0L &&
+                catMap[tx.categoryId]?.isTransfer != true
+        }
+        if (expenses.isEmpty()) return RecurringSummary()
+
+        val monthly = mutableListOf<RecurringCharge>()
+        val yearly = mutableListOf<RecurringCharge>()
+
+        val byMerchant = expenses.groupBy { TransactionFingerprint.normalizeForFingerprint(it.merchant) }
+        for ((key, txs) in byMerchant) {
+            if (key.isEmpty()) continue
+            val sorted = txs.sortedBy { it.postedDate }
+            val latest = sorted.last()
+            val latestAmt = abs(latest.amountCents)
+            val prevAmt = if (sorted.size >= 2) abs(sorted[sorted.size - 2].amountCents) else null
+            val catName = catMap[latest.categoryId]?.name ?: "Uncategorized"
+            val acctLabel = accountMap[latest.accountId]?.shortAccountLabel
+            val descLower = "${latest.merchant} ${latest.rawDescription}".lowercase()
+
+            var detectedCadence: RecurringCadence? = null
+
+            if (sorted.size >= 2) {
+                val gaps = sorted.zipWithNext { a, b ->
+                    java.time.temporal.ChronoUnit.DAYS.between(a.postedDate, b.postedDate)
+                }.filter { it > 0L }
+
+                if (gaps.isNotEmpty()) {
+                    val sortedGaps = gaps.sorted()
+                    val medianGap = sortedGaps[sortedGaps.size / 2]
+                    val amounts = sorted.map { abs(it.amountCents) }
+                    val medianAmt = amounts.sorted()[amounts.size / 2]
+                    val amountConsistent = amounts.all { amt ->
+                        medianAmt > 0L && abs(amt - medianAmt).toDouble() / medianAmt <= 0.35
+                    }
+
+                    when {
+                        medianGap in 330L..400L -> detectedCadence = RecurringCadence.YEARLY
+                        medianGap in 20L..40L && (amountConsistent || latest.categoryId in recurringFriendlyCats || sorted.size >= 3) ->
+                            detectedCadence = RecurringCadence.MONTHLY
+                    }
+                }
+            } else if (latest.categoryId in recurringFriendlyCats || latest.isRecurring) {
+                val looksAnnual = descLower.contains("annual") ||
+                    descLower.contains("yearly") ||
+                    descLower.contains("membership") ||
+                    descLower.contains("prime") && latestAmt >= 10_000L
+                detectedCadence = if (looksAnnual) RecurringCadence.YEARLY else RecurringCadence.MONTHLY
+            }
+
+            if (detectedCadence != null) {
+                val nextDate = when (detectedCadence) {
+                    RecurringCadence.MONTHLY -> latest.postedDate.plusMonths(1)
+                    RecurringCadence.YEARLY -> latest.postedDate.plusYears(1)
+                }
+                val annualCents = when (detectedCadence) {
+                    RecurringCadence.MONTHLY -> latestAmt * 12L
+                    RecurringCadence.YEARLY -> latestAmt
+                }
+                val item = RecurringCharge(
+                    id = "rec_${detectedCadence.name.lowercase()}_$key",
+                    merchant = latest.merchant,
+                    categoryName = catName,
+                    accountLabel = acctLabel,
+                    cadence = detectedCadence,
+                    latestAmountCents = latestAmt,
+                    previousAmountCents = prevAmt,
+                    estimatedAnnualCents = annualCents,
+                    lastChargedDate = latest.postedDate,
+                    nextExpectedDate = nextDate,
+                    occurrenceCount = sorted.size,
+                )
+                if (detectedCadence == RecurringCadence.MONTHLY) monthly += item else yearly += item
+            }
+        }
+
+        val sortedMonthly = monthly.sortedByDescending { it.latestAmountCents }
+        val sortedYearly = yearly.sortedByDescending { it.latestAmountCents }
+        val totalAnnual = sortedMonthly.sumOf { it.estimatedAnnualCents } + sortedYearly.sumOf { it.estimatedAnnualCents }
+        val totalMonthlyEq = totalAnnual / 12L
+
+        return RecurringSummary(
+            monthly = sortedMonthly,
+            yearly = sortedYearly,
+            totalMonthlyEquivalentCents = totalMonthlyEq,
+            totalAnnualCents = totalAnnual,
         )
     }
 

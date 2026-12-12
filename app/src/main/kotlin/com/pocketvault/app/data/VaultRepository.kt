@@ -31,6 +31,7 @@ import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.domain.analytics.IncreasingSpendAlert
 import com.pocketvault.app.domain.analytics.MonthlyCashFlow
 import com.pocketvault.app.domain.analytics.PortfolioSummary
+import com.pocketvault.app.domain.analytics.RecurringSummary
 import com.pocketvault.app.domain.analytics.SpendingBreakdown
 import com.pocketvault.app.domain.analytics.Timeframe
 import com.pocketvault.app.security.VaultSecurityManager
@@ -58,6 +59,7 @@ data class VaultState(
     val settings: Map<String, String> = emptyMap(),
     val selectedTimeframe: Timeframe = Timeframe.MONTHLY,
     val spendingBreakdown: SpendingBreakdown = SpendingBreakdown(Timeframe.MONTHLY, 0L, emptyList(), emptyList()),
+    val recurringSummary: RecurringSummary = RecurringSummary(),
     val increasingAlerts: List<IncreasingSpendAlert> = emptyList(),
     val cashFlow: List<MonthlyCashFlow> = emptyList(),
     val budgetProgress: List<BudgetProgress> = emptyList(),
@@ -243,6 +245,7 @@ class VaultRepository(private val appContext: Context) {
             ?: emptySet()
 
         val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today)
+        val recurring = FinanceAnalyticsEngine.detectRecurringCharges(transactions, categories, accounts)
         val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today, accounts)
             .filterNot { it.id in dismissedIds }
         val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today)
@@ -264,6 +267,7 @@ class VaultRepository(private val appContext: Context) {
             settings = settings,
             selectedTimeframe = tf,
             spendingBreakdown = breakdown,
+            recurringSummary = recurring,
             increasingAlerts = alerts,
             cashFlow = cashFlow,
             budgetProgress = budgetProgress,
@@ -841,11 +845,12 @@ class VaultRepository(private val appContext: Context) {
         appUpdater.checkForUpdate(repoSlug = repo, githubToken = token)
     }
 
-    suspend fun downloadAndInstallUpdate(updateInfo: AppUpdateInfo): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun downloadUpdateApk(
+        updateInfo: AppUpdateInfo,
+        onProgress: (Int) -> Unit = {},
+    ): Result<File> = withContext(Dispatchers.IO) {
         val token = db?.getSetting(VaultSettingsKeys.GITHUB_UPDATE_TOKEN)
-        appUpdater.downloadAndInstallApk(appContext, updateInfo, token).map {
-            "Downloaded ${updateInfo.apkAssetName}. Follow the Android prompt to update."
-        }
+        appUpdater.downloadApk(appContext, updateInfo, token, onProgress)
     }
 
     // --- Encrypted Backup Export ---
