@@ -472,6 +472,7 @@ private fun PocketVaultRoot(
                         viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
                     },
                     onRecalculateNetWorth = { viewModel.recalculateNetWorthHistory() },
+                    onSearch401kHistory = { yr -> viewModel.search401kHistory(yr) },
                 )
                 PocketTab.VAULT -> VaultHubScreen(
                     state = state,

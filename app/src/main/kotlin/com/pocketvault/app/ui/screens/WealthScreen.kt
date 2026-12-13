@@ -187,6 +187,7 @@ fun WealthScreen(
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
     onRecalculateNetWorth: () -> Unit = {},
+    onSearch401kHistory: (year: Int) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = selectedSubTab) {
@@ -211,6 +212,7 @@ fun WealthScreen(
                 onDeleteTaxForm = onDeleteTaxForm,
                 onSaveFinishProsAnnualComp = onSaveFinishProsAnnualComp,
                 onMarkAsTransfer = onMarkAsTransfer,
+                onSearch401kHistory = onSearch401kHistory,
             )
             return
         }

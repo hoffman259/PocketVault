@@ -139,6 +139,7 @@ class SimpleFinClient(
         accessUrl: String,
         startEpochSeconds: Long,
         endEpochSeconds: Long? = null,
+        accountIds: List<String> = emptyList(),
     ): Result<SimpleFinSyncPayload> = withContext(Dispatchers.IO) {
         runCatching {
             require(accessUrl.startsWith("https://")) {
@@ -156,6 +157,11 @@ class SimpleFinClient(
                 .addQueryParameter("start-date", startEpochSeconds.toString())
             if (endEpochSeconds != null) {
                 urlBuilder.addQueryParameter("end-date", endEpochSeconds.toString())
+            }
+            accountIds.distinct().forEach { extId ->
+                if (extId.isNotBlank()) {
+                    urlBuilder.addQueryParameter("account", extId)
+                }
             }
             val cleanUrl = urlBuilder.build()
 
@@ -237,6 +243,75 @@ class SimpleFinClient(
                         if (consecutiveEmptyChunks >= 2) break
                     } else {
                         consecutiveEmptyChunks = 0
+                    }
+                }
+
+                if (windowStartEpoch <= earliestLimitEpoch) break
+                windowEndEpoch = windowStartEpoch + overlapSeconds
+                windowEnd = windowEndEpoch
+                chunkIndex++
+            }
+
+            SimpleFinSyncPayload(
+                accounts = latestAccounts,
+                transactions = allTransactions,
+                holdings = latestHoldings,
+                warnings = allWarnings.distinct(),
+            )
+        }
+    }
+
+    /**
+     * Thoroughly walks backward in 85-day windows all the way to [startDate] for specific
+     * [accountExternalIds] (e.g. 401(k) / retirement accounts) without stopping early on empty windows.
+     */
+    suspend fun fetchTargetedAccountHistory(
+        accessUrl: String,
+        accountExternalIds: List<String>,
+        startDate: LocalDate,
+        chunkDays: Long = 85L,
+    ): Result<SimpleFinSyncPayload> = withContext(Dispatchers.IO) {
+        runCatching {
+            val nowEpoch = Instant.now().epochSecond
+            val earliestLimitEpoch = startDate.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+            val chunkSeconds = chunkDays * 86_400L
+            val overlapSeconds = 86_400L
+
+            var windowEnd: Long? = null
+            var windowEndEpoch = nowEpoch
+            var latestAccounts: List<Account> = emptyList()
+            var latestHoldings: List<Holding> = emptyList()
+            val allTransactions = mutableListOf<Transaction>()
+            val seenTxKeys = mutableSetOf<String>()
+            val allWarnings = mutableListOf<String>()
+            var chunkIndex = 0
+            val maxChunks = 16
+
+            while (windowEndEpoch > earliestLimitEpoch && chunkIndex < maxChunks) {
+                val windowStartEpoch = maxOf(earliestLimitEpoch, windowEndEpoch - chunkSeconds)
+                val chunkResult = fetchAccountsWindow(
+                    accessUrl = accessUrl,
+                    startEpochSeconds = windowStartEpoch,
+                    endEpochSeconds = windowEnd,
+                    accountIds = accountExternalIds,
+                )
+
+                val payload = chunkResult.getOrElse { err ->
+                    if (chunkIndex == 0) throw err
+                    allWarnings += "Stopped at chunk ${chunkIndex + 1}: ${err.message}"
+                    break
+                }
+
+                if (chunkIndex == 0) {
+                    latestAccounts = payload.accounts
+                    latestHoldings = payload.holdings
+                }
+                allWarnings += payload.warnings
+
+                for (tx in payload.transactions) {
+                    val dedupeKey = tx.externalId ?: tx.fingerprint
+                    if (seenTxKeys.add(dedupeKey)) {
+                        allTransactions += tx
                     }
                 }
 

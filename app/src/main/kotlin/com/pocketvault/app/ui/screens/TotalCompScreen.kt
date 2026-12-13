@@ -74,13 +74,14 @@ fun TotalCompContent(
     onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
+    onSearch401kHistory: (year: Int) -> Unit = {},
 ) {
     val currentYear = remember { LocalDate.now().year }
     val availableYears = remember(state.transactions, state.adpPaystubsByYear, state.taxFormsByYear, currentYear) {
         val txYears = state.transactions.map { it.postedDate.year }.toSet()
         (txYears + state.adpPaystubsByYear.keys + state.taxFormsByYear.keys + currentYear).sortedDescending()
     }
-    var selectedYear by remember(availableYears) { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
+    var selectedYear by remember { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
     var showAllCashItems by remember { mutableStateOf(false) }
     var showAllFinishProsItems by remember { mutableStateOf(false) }
     var showEditAdpDialog by remember { mutableStateOf(false) }
@@ -566,7 +567,16 @@ fun TotalCompContent(
                     text = "401(k) Contributions (${summary.employee401kItems.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
                 )
+                if (state.isSimpleFinConnected) {
+                    TextButton(
+                        onClick = { onSearch401kHistory(selectedYear) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Search History", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 Text(
                     text = MoneyFormat.format(effective401kCents),
                     style = MaterialTheme.typography.titleMedium,

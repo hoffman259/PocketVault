@@ -172,6 +172,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun search401kHistory(targetYear: Int) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _statusMessage.value = "Searching SimpleFIN across all windows for older 401(k) contributions…"
+            val res = repository.sync401kHistory(targetYear)
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "401(k) history search failed: ${it.message}" }
+        }
+    }
+
     fun disconnectSimpleFin() {
         viewModelScope.launch {
             repository.disconnectSimpleFin()

@@ -818,8 +818,15 @@ object FinanceAnalyticsEngine {
             val combined = "${acct.name} ${acct.institution}".lowercase()
             return combined.contains("401k") ||
                 combined.contains("401(k)") ||
+                combined.contains("403b") ||
+                combined.contains("457") ||
                 combined.contains("adp") ||
                 combined.contains("alight") ||
+                combined.contains("empower") ||
+                combined.contains("voya") ||
+                combined.contains("principal") ||
+                combined.contains("savings plan") ||
+                combined.contains("defined contrib") ||
                 combined.contains("retirement")
         }
 
@@ -854,6 +861,8 @@ object FinanceAnalyticsEngine {
             "contribution",
             "after-tax",
             "after tax",
+            "adp rs",
+            "regular contrib",
         )
         val nonContributionNoise = listOf(
             "dividend",
@@ -885,17 +894,22 @@ object FinanceAnalyticsEngine {
             val acct = acctMap[tx.accountId]
             val text = "${tx.merchant} ${tx.rawDescription} ${tx.notes}".lowercase()
             val inRetirementAcct = isRetirementAccount(acct)
+            val explicit401kOutside = !inRetirementAcct &&
+                (text.contains("401k") || text.contains("401(k)") || text.contains("adp rs") || text.contains("employer match") || text.contains("safe harbor")) &&
+                !text.contains("withdrawal") && !text.contains("distribution") && !text.contains("loan")
 
-            if (inRetirementAcct) {
-                val isNoise = nonContributionNoise.any { kw -> text.contains(kw) } &&
-                    matchKeywords.none { kw -> text.contains(kw) } &&
-                    !text.contains("contribution") &&
-                    !text.contains("deferral")
+            if (inRetirementAcct || explicit401kOutside) {
+                val hasMatchKw = matchKeywords.any { kw -> text.contains(kw) }
+                val hasEmpKw = employee401kKeywords.any { kw -> text.contains(kw) }
+                val isHardNoise = listOf("dividend", "interest", "fee", "rebalance", "exchange", "gain", "loss", "distribution", "withdrawal", "loan", "reinvest")
+                    .any { kw -> text.contains(kw) }
+                val isGenericTransferNoise = text.contains("transfer") && !hasMatchKw && !hasEmpKw
+                val isNoise = (isHardNoise && !hasMatchKw && !text.contains("contribution") && !text.contains("deferral")) || isGenericTransferNoise
                 if (isNoise) continue
 
                 when {
-                    matchKeywords.any { kw -> text.contains(kw) } -> employerMatchItems += tx
-                    employee401kKeywords.any { kw -> text.contains(kw) } || tx.amountCents > 0L -> employee401kItems += tx
+                    hasMatchKw -> employerMatchItems += tx
+                    hasEmpKw || (inRetirementAcct && tx.amountCents > 0L) -> employee401kItems += tx
                 }
             } else {
                 val isInvestmentAcct = acct?.type?.isInvestment == true

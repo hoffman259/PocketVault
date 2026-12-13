@@ -406,6 +406,51 @@ class VaultRepository(private val appContext: Context) {
         }
     }
 
+    suspend fun sync401kHistory(targetYear: Int = LocalDate.now().year): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        val accessUrl = database.getSetting(VaultSettingsKeys.SIMPLEFIN_ACCESS_URL)
+            ?: return@withContext Result.failure(IllegalStateException("SimpleFIN is not connected"))
+
+        val accounts = database.getAllAccounts()
+        val retirementAccts = accounts.filter { acct ->
+            val combined = "${acct.name} ${acct.institution}".lowercase()
+            acct.type == AccountType.RETIREMENT ||
+                combined.contains("401k") ||
+                combined.contains("401(k)") ||
+                combined.contains("adp") ||
+                combined.contains("alight") ||
+                combined.contains("empower") ||
+                combined.contains("voya") ||
+                combined.contains("principal") ||
+                combined.contains("savings plan") ||
+                combined.contains("retirement")
+        }
+        val retirementExtIds = retirementAccts.mapNotNull { it.externalId?.takeIf { id -> id.isNotBlank() } }
+        val startDate = minOf(LocalDate.of(targetYear, 1, 1), LocalDate.of(2025, 1, 1))
+
+        simpleFinClient.fetchTargetedAccountHistory(
+            accessUrl = accessUrl,
+            accountExternalIds = retirementExtIds,
+            startDate = startDate,
+        ).map { payload ->
+            val baseMsg = persistSimpleFinPayload(
+                database = database,
+                payload = payload,
+                batchLabel = "SimpleFIN 401(k) History Search",
+                includeOldestDate = true,
+            )
+            val oldestReturned = payload.transactions.minOfOrNull { it.postedDate }
+            val ninetyFiveDaysAgo = LocalDate.now().minusDays(95)
+            val warningSuffix = payload.warnings.firstOrNull()?.let { " Note: $it" }.orEmpty()
+            when {
+                oldestReturned == null -> "Searched back to $startDate: no 401(k) transactions returned by SimpleFIN.$warningSuffix"
+                !oldestReturned.isBefore(ninetyFiveDaysAgo) ->
+                    "Searched all windows back to $startDate — provider only returned 401(k) history back to $oldestReturned (~90-day SimpleFIN limit). Upload your ADP 401(k) CSV/PDF or ADP Paystub PDF for older months.$warningSuffix"
+                else -> "$baseMsg$warningSuffix"
+            }
+        }
+    }
+
     private suspend fun persistSimpleFinPayload(
         database: VaultDatabase,
         payload: com.pocketvault.app.data.sync.SimpleFinSyncPayload,

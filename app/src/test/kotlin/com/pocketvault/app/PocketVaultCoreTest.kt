@@ -627,4 +627,22 @@ class PocketVaultCoreTest {
         val startPt = summary.netWorthHistory.first { it.date == startDate }
         assertTrue("Expected Jul 1 < Dec 13 due to 401k contributions, got ${startPt.netWorthCents}", startPt.netWorthCents < endPt.netWorthCents)
     }
+
+    @Test
+    fun totalCompensationFinds401kContributionsWithTransferWordAndOutsideRetirementAccount() {
+        val accounts = listOf(
+            Account("ret1", null, "Savings Plan", "Empower", AccountType.INVESTMENT, 5_000_000L),
+            Account("chk1", null, "Checking", "Capital One", AccountType.CHECKING, 1_000_000L),
+        )
+        val txs = listOf(
+            Transaction("r1", null, "fr1", "ret1", LocalDate.of(2026, 2, 15), 85_000L, "Payroll Transfer", "401K PAYROLL TRANSFER", DefaultCategories.INVESTMENTS),
+            Transaction("r2", null, "fr2", "ret1", LocalDate.of(2026, 2, 15), 42_500L, "Employer Match Transfer", "ER MATCH TRANSFER", DefaultCategories.INVESTMENTS),
+            Transaction("r3", null, "fr3", "chk1", LocalDate.of(2026, 1, 15), 85_000L, "ADP RS", "ADP RS PRE-TAX DEFERRAL", DefaultCategories.INVESTMENTS),
+        )
+        val comp = FinanceAnalyticsEngine.computeTotalCompensation(txs, accounts, DefaultCategories.all, 2026)
+        assertEquals(2, comp.employee401kItems.size)
+        assertEquals(1, comp.employerMatchItems.size)
+        assertEquals(170_000L, comp.employee401kCents)
+        assertEquals(42_500L, comp.employerMatchCents)
+    }
 }
