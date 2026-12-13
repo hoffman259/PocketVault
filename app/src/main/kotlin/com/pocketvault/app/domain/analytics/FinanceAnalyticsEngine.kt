@@ -122,7 +122,22 @@ data class TotalCompensationSummary(
     val cashIncomeItems: List<Transaction> = emptyList(),
     val employee401kItems: List<Transaction> = emptyList(),
     val employerMatchItems: List<Transaction> = emptyList(),
+    val finishProsTrackedCents: Long = 0L,
+    val finishProsItems: List<Transaction> = emptyList(),
 )
+
+data class ProjectedAdpBreakdown(
+    val grossCents: Long,
+    val taxesCents: Long,
+    val benefitsCents: Long,
+    val retirementCents: Long,
+    val employerMatchCents: Long,
+    val postStubDepositCount: Int = 0,
+    val postStubEstimatedGrossCents: Long = 0L,
+) {
+    val totalCompWithMatchCents: Long
+        get() = grossCents + employerMatchCents
+}
 
 enum class BudgetStatus {
     ON_TRACK,
@@ -840,8 +855,15 @@ object FinanceAnalyticsEngine {
         )
 
         val cashItems = mutableListOf<Transaction>()
+        val finishProsItems = mutableListOf<Transaction>()
         val employee401kItems = mutableListOf<Transaction>()
         val employerMatchItems = mutableListOf<Transaction>()
+
+        fun isFinishProsIncome(tx: Transaction): Boolean {
+            val combined = "${tx.merchant} ${tx.rawDescription}".lowercase()
+            val key = recurringMerchantKey(tx)
+            return combined.contains("finish pros") || key.contains("finishpros")
+        }
 
         for (tx in yearTxs) {
             val acct = acctMap[tx.accountId]
@@ -866,16 +888,22 @@ object FinanceAnalyticsEngine {
                     tx.amountCents > 0L &&
                     catMap[tx.categoryId]?.isTransfer != true
                 ) {
-                    cashItems += tx
+                    if (isFinishProsIncome(tx)) {
+                        finishProsItems += tx
+                    } else {
+                        cashItems += tx
+                    }
                 }
             }
         }
 
         val sortedCash = cashItems.sortedByDescending { it.postedDate }
+        val sortedFinishPros = finishProsItems.sortedByDescending { it.postedDate }
         val sortedEmp401k = employee401kItems.sortedByDescending { it.postedDate }
         val sortedMatch = employerMatchItems.sortedByDescending { it.postedDate }
 
         val cashTotal = sortedCash.sumOf { it.amountCents }
+        val finishProsTotal = sortedFinishPros.sumOf { it.amountCents }
         val emp401kTotal = sortedEmp401k.sumOf { abs(it.amountCents) }
         val matchTotal = sortedMatch.sumOf { abs(it.amountCents) }
 
@@ -888,6 +916,65 @@ object FinanceAnalyticsEngine {
             cashIncomeItems = sortedCash,
             employee401kItems = sortedEmp401k,
             employerMatchItems = sortedMatch,
+            finishProsTrackedCents = finishProsTotal,
+            finishProsItems = sortedFinishPros,
+        )
+    }
+
+    /**
+     * Scales an imported ADP paystub YTD breakdown forward for any subsequent payroll or larger
+     * bonus deposits received in the same year after the paystub's pay date, using the user's
+     * actual ADP effective tax, benefits, 401(k), and employer match ratios on the larger Gross value.
+     */
+    fun projectAdpBreakdownWithPostStubDeposits(
+        adpStub: com.pocketvault.app.data.importer.AdpPaystubSummary,
+        cashIncomeItems: List<Transaction>,
+    ): ProjectedAdpBreakdown {
+        val stubDate = runCatching { LocalDate.parse(adpStub.payDateIso) }.getOrNull()
+        val postStubDeposits = if (stubDate != null && adpStub.grossYtdCents > 0L) {
+            cashIncomeItems.filter { tx ->
+                tx.postedDate.year == adpStub.year &&
+                    tx.postedDate.isAfter(stubDate) &&
+                    tx.amountCents >= 20_000L
+            }
+        } else {
+            emptyList()
+        }
+
+        if (postStubDeposits.isEmpty() || adpStub.grossYtdCents <= 0L) {
+            return ProjectedAdpBreakdown(
+                grossCents = adpStub.grossYtdCents,
+                taxesCents = adpStub.taxesYtdCents,
+                benefitsCents = adpStub.benefitsYtdCents,
+                retirementCents = adpStub.retirementYtdCents,
+                employerMatchCents = adpStub.employerMatchYtdCents,
+            )
+        }
+
+        val impliedNetYtd = adpStub.netPayYtdCents.takeIf { it > 0L }
+            ?: (adpStub.grossYtdCents - adpStub.taxesYtdCents - adpStub.benefitsYtdCents - adpStub.retirementYtdCents)
+                .coerceAtLeast(1L)
+        val grossPerNet = (adpStub.grossYtdCents.toDouble() / impliedNetYtd.toDouble()).coerceIn(1.0, 2.5)
+        val taxRate = adpStub.taxesYtdCents.toDouble() / adpStub.grossYtdCents.toDouble()
+        val benefitsRate = adpStub.benefitsYtdCents.toDouble() / adpStub.grossYtdCents.toDouble()
+        val retirementRate = adpStub.retirementYtdCents.toDouble() / adpStub.grossYtdCents.toDouble()
+        val matchRate = adpStub.employerMatchYtdCents.toDouble() / adpStub.grossYtdCents.toDouble()
+
+        val postStubNetSum = postStubDeposits.sumOf { it.amountCents }
+        val addedGross = (postStubNetSum * grossPerNet).toLong()
+        val addedTaxes = (addedGross * taxRate).toLong()
+        val addedBenefits = (addedGross * benefitsRate).toLong()
+        val addedRetirement = (addedGross * retirementRate).toLong()
+        val addedMatch = (addedGross * matchRate).toLong()
+
+        return ProjectedAdpBreakdown(
+            grossCents = adpStub.grossYtdCents + addedGross,
+            taxesCents = adpStub.taxesYtdCents + addedTaxes,
+            benefitsCents = adpStub.benefitsYtdCents + addedBenefits,
+            retirementCents = adpStub.retirementYtdCents + addedRetirement,
+            employerMatchCents = adpStub.employerMatchYtdCents + addedMatch,
+            postStubDepositCount = postStubDeposits.size,
+            postStubEstimatedGrossCents = addedGross,
         )
     }
 

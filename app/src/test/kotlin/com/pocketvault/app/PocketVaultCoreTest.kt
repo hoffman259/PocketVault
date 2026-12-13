@@ -398,12 +398,15 @@ class PocketVaultCoreTest {
         )
         val txs = listOf(
             Transaction("p1", null, "fp1", "chk1", LocalDate.of(2026, 6, 5), 350_000L, "ADP Payroll", "ADP PAYROLL", DefaultCategories.INCOME),
+            Transaction("fp_inc", null, "ffp1", "chk1", LocalDate.of(2026, 6, 5), 140_000L, "Finish Pros", "FINISH PROS PAYROLL", DefaultCategories.INCOME),
             Transaction("e1", null, "fe1", "adp1", LocalDate.of(2026, 6, 5), 85_000L, "Employee Pre-Tax Contribution", "Employee Pre-Tax 401k Deferral", DefaultCategories.INVESTMENTS),
             Transaction("m1", null, "fm1", "adp1", LocalDate.of(2026, 6, 5), 35_000L, "Employer Match", "Company Match Contribution", DefaultCategories.INVESTMENTS),
             Transaction("d1", null, "fd1", "adp1", LocalDate.of(2026, 6, 30), 12_000L, "Dividend Reinvestment", "Dividend Reinvest", DefaultCategories.INVESTMENTS),
         )
         val comp = FinanceAnalyticsEngine.computeTotalCompensation(txs, accts, DefaultCategories.all, 2026)
         assertEquals(350_000L, comp.cashIncomeCents)
+        assertEquals(140_000L, comp.finishProsTrackedCents)
+        assertEquals(1, comp.finishProsItems.size)
         assertEquals(85_000L, comp.employee401kCents)
         assertEquals(35_000L, comp.employerMatchCents)
         assertEquals(470_000L, comp.totalCompensationCents)
@@ -438,6 +441,17 @@ class PocketVaultCoreTest {
         assertEquals(1_500_000L, parsed.retirementYtdCents)
         assertEquals(624_000L, parsed.employerMatchYtdCents)
         assertEquals(13_104_000L, parsed.totalCompWithMatchCents)
+
+        // Larger bonus deposit after paystub date scales Gross, Taxes, Benefits, 401k, and Match proportionally
+        val bonusTxs = listOf(
+            Transaction("b1", null, "fb1", "chk1", LocalDate.of(2026, 12, 18), 600_000L, "ADP Bonus Payroll", "ADP BONUS", DefaultCategories.INCOME),
+        )
+        val projected = FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(parsed, bonusTxs)
+        assertEquals(1, projected.postStubDepositCount)
+        assertTrue(projected.grossCents > parsed.grossYtdCents)
+        assertTrue(projected.taxesCents > parsed.taxesYtdCents)
+        assertTrue(projected.retirementCents > parsed.retirementYtdCents)
+        assertTrue(projected.employerMatchCents > parsed.employerMatchYtdCents)
     }
 
     @Test

@@ -769,6 +769,27 @@ class VaultRepository(private val appContext: Context) {
         refreshState()
     }
 
+    suspend fun saveFinishProsAnnualComp(year: Int, annualCompCents: Long) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val existing = database.getSetting(VaultSettingsKeys.FINISH_PROS_ANNUAL_COMP)
+            ?.split(";")
+            ?.mapNotNull { entry ->
+                val parts = entry.split("=")
+                val y = parts.getOrNull(0)?.trim()?.toIntOrNull()
+                val c = parts.getOrNull(1)?.trim()?.toLongOrNull()
+                if (y != null && c != null) y to c else null
+            }
+            ?.toMap()
+            ?.toMutableMap()
+            ?: mutableMapOf()
+        existing[year] = annualCompCents.coerceAtLeast(0L)
+        database.putSetting(
+            VaultSettingsKeys.FINISH_PROS_ANNUAL_COMP,
+            existing.entries.joinToString(";") { "${it.key}=${it.value}" },
+        )
+        refreshState()
+    }
+
     suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {
         db?.deleteRule(ruleId)
         refreshState()

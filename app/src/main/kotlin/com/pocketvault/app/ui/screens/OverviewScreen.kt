@@ -58,6 +58,7 @@ fun OverviewScreen(
     onNavigateToAlerts: () -> Unit,
     onNavigateToSpending: () -> Unit,
     onNavigateToSpendingCategory: (categoryId: String) -> Unit = { onNavigateToSpending() },
+    onNavigateToIncome: () -> Unit = {},
     onNavigateToVaultHub: () -> Unit,
     onSyncSimpleFin: () -> Unit,
     onLoadSampleData: () -> Unit,
@@ -238,8 +239,13 @@ fun OverviewScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column {
-                                Text("Income", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onNavigateToIncome() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            ) {
+                                Text("Income ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     MoneyFormat.format(latestCashFlow.incomeCents, true),
                                     style = MaterialTheme.typography.titleMedium,
@@ -247,8 +253,14 @@ fun OverviewScreen(
                                     color = PositiveGreen,
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Spending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onNavigateToSpending() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            ) {
+                                Text("Spending ›", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     MoneyFormat.format(latestCashFlow.expenseCents, true),
                                     style = MaterialTheme.typography.titleMedium,
@@ -256,7 +268,13 @@ fun OverviewScreen(
                                     color = CoralAlert,
                                 )
                             }
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onNavigateToIncome() }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            ) {
                                 Text("Net", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     MoneyFormat.formatSigned(latestCashFlow.netCents, true),

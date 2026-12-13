@@ -375,6 +375,7 @@ private fun PocketVaultRoot(
                     },
                     onNavigateToSpending = {
                         spendingCategoryFilter = null
+                        viewModel.selectTimeframe(com.pocketvault.app.domain.analytics.Timeframe.MONTHLY)
                         navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 0)
                     },
                     onNavigateToSpendingCategory = { categoryId ->
@@ -382,6 +383,7 @@ private fun PocketVaultRoot(
                         scrollToTransactionsTick++
                         navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 0)
                     },
+                    onNavigateToIncome = { showCashFlowDetail = true },
                     onNavigateToVaultHub = { navigateTo(PocketTab.VAULT.ordinal) },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onLoadSampleData = { viewModel.loadSampleData() },
@@ -420,6 +422,7 @@ private fun PocketVaultRoot(
                     onOpenCashFlowDetail = { showCashFlowDetail = true },
                     onUploadAdpPaystub = { launchAdpPaystubPicker() },
                     onSaveAdpPaystub = { viewModel.saveAdpPaystubSummary(it) },
+                    onSaveFinishProsAnnualComp = { year, cents -> viewModel.saveFinishProsAnnualComp(year, cents) },
                     onMarkAsTransfer = { tx ->
                         viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
                     },

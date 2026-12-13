@@ -63,6 +63,25 @@ object AdpPaystubParser {
         return parsePaystubText(rawText, fileName, fallbackDate)
     }
 
+    fun looksLikePaystub(rawText: String): Boolean {
+        val lower = rawText.lowercase(Locale.US)
+        val signals = listOf(
+            "earnings statement",
+            "pay statement",
+            "gross pay",
+            "net pay",
+            "federal income tax",
+            "social security tax",
+            "medicare tax",
+            "adp rs",
+            "employer match",
+            "period beginning",
+            "period ending",
+            "pay date",
+        )
+        return signals.count { lower.contains(it) } >= 2
+    }
+
     fun parsePaystubText(
         rawText: String,
         fileName: String = "",
@@ -77,19 +96,25 @@ object AdpPaystubParser {
         var summedTaxesYtd = 0L
         var explicitBenefitsYtd = 0L
         var summedBenefitsYtd = 0L
-        var retirementYtd = 0L
+        var explicitRetirementYtd = 0L
+        var summedRetirementYtd = 0L
         var employerMatchYtd = 0L
         var netPayYtd = 0L
 
         val taxKeywords = listOf(
             "federal income tax",
             "fed income tax",
+            "federal w/h",
+            "fed w/h",
+            "supplemental",
             "social security tax",
             "soc sec",
             "oasdi",
             "medicare tax",
             "medicare surtax",
+            "medicare",
             "state income tax",
+            "state w/h",
             "local income tax",
             "city income tax",
             "sui/sdi",
@@ -137,9 +162,18 @@ object AdpPaystubParser {
             "403b",
         )
 
-        for (line in lines) {
+        for (i in lines.indices) {
+            val line = lines[i]
             val lower = line.lowercase(Locale.US)
-            val amounts = extractAmountsCents(line)
+            var amounts = extractAmountsCents(line)
+            if (amounts.isEmpty() && i + 1 < lines.size) {
+                // Handle PDFBox column breaks where the label is on one line and the amounts are on the next
+                val nextLine = lines[i + 1]
+                val nextAmounts = extractAmountsCents(nextLine)
+                if (nextAmounts.isNotEmpty() && nextLine.replace(amountRegex, "").trim().length <= 6) {
+                    amounts = nextAmounts
+                }
+            }
             if (amounts.isEmpty()) continue
             // On ADP paystubs, lines with both Current and YTD show YTD as the last/rightmost amount
             val ytdAmt = kotlin.math.abs(amounts.last())
@@ -148,7 +182,7 @@ object AdpPaystubParser {
                 matchKeywords.any { lower.contains(it) } -> {
                     employerMatchYtd = maxOf(employerMatchYtd, ytdAmt)
                 }
-                lower.startsWith("gross pay") || lower.startsWith("total gross") || Regex("^gross\\b").containsMatchIn(lower) -> {
+                lower.startsWith("gross pay") || lower.startsWith("total gross") || lower.startsWith("gross earnings") || Regex("^gross\\b").containsMatchIn(lower) -> {
                     grossYtd = maxOf(grossYtd, ytdAmt)
                 }
                 lower.startsWith("net pay") || lower.startsWith("total net") -> {
@@ -160,8 +194,11 @@ object AdpPaystubParser {
                 lower.startsWith("total benefits") || Regex("^benefits\\b").containsMatchIn(lower) -> {
                     explicitBenefitsYtd = maxOf(explicitBenefitsYtd, ytdAmt)
                 }
+                lower.startsWith("total retirement") || Regex("^retirement\\b").containsMatchIn(lower) -> {
+                    explicitRetirementYtd = maxOf(explicitRetirementYtd, ytdAmt)
+                }
                 retirementKeywords.any { lower.contains(it) } && !lower.contains("match") && !lower.contains("employer") -> {
-                    retirementYtd += ytdAmt
+                    summedRetirementYtd += ytdAmt
                 }
                 taxKeywords.any { lower.contains(it) } -> {
                     summedTaxesYtd += ytdAmt
@@ -174,6 +211,7 @@ object AdpPaystubParser {
 
         val finalTaxes = if (explicitTaxesYtd > 0L) explicitTaxesYtd else summedTaxesYtd
         val finalBenefits = if (explicitBenefitsYtd > 0L) explicitBenefitsYtd else summedBenefitsYtd
+        val finalRetirement = if (explicitRetirementYtd > 0L) explicitRetirementYtd else summedRetirementYtd
 
         return AdpPaystubSummary(
             year = detectedDate.year,
@@ -182,7 +220,7 @@ object AdpPaystubParser {
             grossYtdCents = grossYtd,
             taxesYtdCents = finalTaxes,
             benefitsYtdCents = finalBenefits,
-            retirementYtdCents = retirementYtd,
+            retirementYtdCents = finalRetirement,
             employerMatchYtdCents = employerMatchYtd,
             netPayYtdCents = netPayYtd,
         )

@@ -182,6 +182,7 @@ fun WealthScreen(
     onOpenCashFlowDetail: () -> Unit = {},
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -203,6 +204,7 @@ fun WealthScreen(
                 state = state,
                 onUploadAdpPaystub = onUploadAdpPaystub,
                 onSaveAdpPaystub = onSaveAdpPaystub,
+                onSaveFinishProsAnnualComp = onSaveFinishProsAnnualComp,
                 onMarkAsTransfer = onMarkAsTransfer,
             )
             return

@@ -170,8 +170,39 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _isBusy.value = true
             val res = repository.previewImportBatch(files, accountId)
             _isBusy.value = false
-            res.onSuccess { _pendingImport.value = it }
-                .onFailure { _statusMessage.value = "Import preview failed: ${it.message}" }
+            res.onSuccess { batch ->
+                // Auto-detect ADP Paystub PDFs even if picked via Vault -> Choose Files
+                val paystubFiles = batch.files.filter { file ->
+                    file.sourceType == com.pocketvault.app.data.model.ImportSourceType.PDF &&
+                        !file.rawPdfText.isNullOrBlank() &&
+                        (file.rows.isEmpty() || com.pocketvault.app.data.importer.AdpPaystubParser.looksLikePaystub(file.rawPdfText))
+                }
+                val importedStubs = mutableListOf<AdpPaystubSummary>()
+                for (pf in paystubFiles) {
+                    val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(
+                        rawText = pf.rawPdfText.orEmpty(),
+                        fileName = pf.fileName,
+                    )
+                    if (parsed.grossYtdCents > 0L || parsed.retirementYtdCents > 0L || parsed.employerMatchYtdCents > 0L) {
+                        repository.saveAdpPaystubSummary(parsed)
+                        importedStubs += parsed
+                    }
+                }
+                val remainingFiles = batch.files.filterNot { f ->
+                    importedStubs.any { it.fileName == f.fileName }
+                }
+                if (importedStubs.isNotEmpty() && remainingFiles.isEmpty()) {
+                    val latest = importedStubs.maxBy { it.year }
+                    _statusMessage.value = "Detected ADP Paystub! Imported ${latest.year} YTD breakdown into Wealth → Total Comp (Gross: ${com.pocketvault.app.ui.components.MoneyFormat.format(latest.grossYtdCents, true)})."
+                } else {
+                    if (importedStubs.isNotEmpty()) {
+                        _statusMessage.value = "Imported ${importedStubs.size} ADP paystub(s) into Wealth → Total Comp."
+                    }
+                    _pendingImport.value = batch.copy(files = remainingFiles)
+                }
+            }.onFailure {
+                _statusMessage.value = "Import preview failed: ${it.message}"
+            }
         }
     }
 
@@ -348,6 +379,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissMonthlyPaystubReminder() {
         viewModelScope.launch {
             repository.dismissMonthlyPaystubReminder()
+        }
+    }
+
+    fun saveFinishProsAnnualComp(year: Int, annualCompCents: Long) {
+        viewModelScope.launch {
+            repository.saveFinishProsAnnualComp(year, annualCompCents)
+            _statusMessage.value = "Updated Finish Pros $year total compensation."
         }
     }
 

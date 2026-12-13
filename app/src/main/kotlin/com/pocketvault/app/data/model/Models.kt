@@ -160,6 +160,7 @@ object VaultSettingsKeys {
     const val ADP_PAYSTUB_SUMMARIES = "adp_paystub_summaries"
     const val LAST_PAYSTUB_UPLOAD_YM = "last_paystub_upload_ym"
     const val DISMISSED_PAYSTUB_REMINDER_YM = "dismissed_paystub_reminder_ym"
+    const val FINISH_PROS_ANNUAL_COMP = "finish_pros_annual_comp"
 }
 
 object DefaultCategories {

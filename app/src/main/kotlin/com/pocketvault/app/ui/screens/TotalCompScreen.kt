@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.importer.AdpPaystubSummary
 import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.data.model.VaultSettingsKeys
 import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.ui.components.MoneyFormat
 import com.pocketvault.app.ui.theme.CoralAlert
@@ -67,6 +68,7 @@ fun TotalCompContent(
     state: VaultState,
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
 ) {
     val currentYear = remember { LocalDate.now().year }
@@ -76,10 +78,27 @@ fun TotalCompContent(
     }
     var selectedYear by remember(availableYears) { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
     var showAllCashItems by remember { mutableStateOf(false) }
+    var showAllFinishProsItems by remember { mutableStateOf(false) }
     var showEditAdpDialog by remember { mutableStateOf(false) }
+    var showEditFinishProsDialog by remember { mutableStateOf(false) }
     var transferCandidate by remember { mutableStateOf<Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
+
+    val finishProsOverrides = remember(state.settings[VaultSettingsKeys.FINISH_PROS_ANNUAL_COMP]) {
+        state.settings[VaultSettingsKeys.FINISH_PROS_ANNUAL_COMP]
+            ?.split(";")
+            ?.mapNotNull { entry ->
+                val parts = entry.split("=")
+                val y = parts.getOrNull(0)?.trim()?.toIntOrNull()
+                val c = parts.getOrNull(1)?.trim()?.toLongOrNull()
+                if (y != null && c != null) y to c else null
+            }
+            ?.toMap()
+            ?: emptyMap()
+    }
+    val finishProsAnnualCompCents = finishProsOverrides[selectedYear]
+        ?: if (selectedYear == 2026) 5_500_000L else 0L
 
     val summary = remember(state.transactions, state.accounts, state.categories, selectedYear) {
         FinanceAnalyticsEngine.computeTotalCompensation(
@@ -91,12 +110,17 @@ fun TotalCompContent(
     }
 
     val adpStub = state.adpPaystubsByYear[selectedYear]
+    val projectedAdp = remember(adpStub, summary.cashIncomeItems) {
+        adpStub?.let { stub ->
+            FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(stub, summary.cashIncomeItems)
+        }
+    }
     val yearLabel = if (selectedYear == currentYear) "$selectedYear YTD" else "$selectedYear"
 
-    val effective401kCents = adpStub?.retirementYtdCents?.takeIf { it > 0L } ?: summary.employee401kCents
-    val effectiveMatchCents = adpStub?.employerMatchYtdCents?.takeIf { it > 0L } ?: summary.employerMatchCents
-    val effectiveTotalCompCents = if (adpStub != null && adpStub.grossYtdCents > 0L) {
-        adpStub.grossYtdCents + effectiveMatchCents
+    val effective401kCents = projectedAdp?.retirementCents?.takeIf { it > 0L } ?: summary.employee401kCents
+    val effectiveMatchCents = projectedAdp?.employerMatchCents?.takeIf { it > 0L } ?: summary.employerMatchCents
+    val effectiveTotalCompCents = if (projectedAdp != null && projectedAdp.grossCents > 0L) {
+        projectedAdp.totalCompWithMatchCents
     } else {
         summary.totalCompensationCents
     }
@@ -144,6 +168,8 @@ fun TotalCompContent(
 
         // Hero Total Compensation Card
         item {
+            val householdTotalCompCents = effectiveTotalCompCents +
+                (if (finishProsAnnualCompCents > 0L) finishProsAnnualCompCents else summary.finishProsTrackedCents)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -154,9 +180,9 @@ fun TotalCompContent(
                 ) {
                     Text(
                         text = if (adpStub != null && adpStub.grossYtdCents > 0L) {
-                            "Total Compensation ($yearLabel • Gross + Match)"
+                            "Primary Total Compensation ($yearLabel • Gross + Match)"
                         } else {
-                            "Total Compensation ($yearLabel)"
+                            "Primary Total Compensation ($yearLabel)"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
@@ -167,6 +193,14 @@ fun TotalCompContent(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
+                    if (finishProsAnnualCompCents > 0L || summary.finishProsTrackedCents > 0L) {
+                        Text(
+                            text = "Combined Household ($yearLabel incl. Finish Pros): ${MoneyFormat.format(householdTotalCompCents, wholeDollars = true)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -180,7 +214,7 @@ fun TotalCompContent(
                             )
                             Text(
                                 text = MoneyFormat.format(
-                                    if (adpStub != null && adpStub.grossYtdCents > 0L) adpStub.grossYtdCents else summary.cashIncomeCents,
+                                    if (projectedAdp != null && projectedAdp.grossCents > 0L) projectedAdp.grossCents else summary.cashIncomeCents,
                                     wholeDollars = true,
                                 ),
                                 style = MaterialTheme.typography.titleSmall,
@@ -251,7 +285,7 @@ fun TotalCompContent(
         }
 
         // ADP Paystub Breakdown Card (Gross, Taxes, Benefits, Retirement, ADP RS Employer Match)
-        if (adpStub != null) {
+        if (adpStub != null && projectedAdp != null) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -272,20 +306,157 @@ fun TotalCompContent(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "As of ${adpStub.payDateIso}",
+                                text = "Stub: ${adpStub.payDateIso}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        AdpCategoryRow("Gross", adpStub.grossYtdCents, accentColor = null)
+                        AdpCategoryRow("Gross", projectedAdp.grossCents, accentColor = null)
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Taxes", adpStub.taxesYtdCents, accentColor = CoralAlert)
+                        AdpCategoryRow("Taxes", projectedAdp.taxesCents, accentColor = CoralAlert)
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Benefits", adpStub.benefitsYtdCents, accentColor = BenefitsBlue)
+                        AdpCategoryRow("Benefits", projectedAdp.benefitsCents, accentColor = BenefitsBlue)
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Retirement", adpStub.retirementYtdCents, accentColor = RetirementPurple)
+                        AdpCategoryRow("Retirement", projectedAdp.retirementCents, accentColor = RetirementPurple)
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("ADP RS Employer Match", adpStub.employerMatchYtdCents, accentColor = PositiveGreen)
+                        AdpCategoryRow("ADP RS Employer Match", projectedAdp.employerMatchCents, accentColor = PositiveGreen)
+                        if (projectedAdp.postStubDepositCount > 0) {
+                            Text(
+                                text = "Includes +${MoneyFormat.format(projectedAdp.postStubEstimatedGrossCents, true)} est. gross from ${projectedAdp.postStubDepositCount} post-stub paycheck/bonus deposit(s), scaled proportionally using your ADP rates.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Finish Pros (Separate Earner) Compensation Section
+        if (finishProsAnnualCompCents > 0L || summary.finishProsItems.isNotEmpty()) {
+            item {
+                val trackedCents = summary.finishProsTrackedCents
+                val taxesAndUnlistedCents = (finishProsAnnualCompCents - trackedCents).coerceAtLeast(0L)
+                val trackedProgress = if (finishProsAnnualCompCents > 0L) {
+                    (trackedCents.toFloat() / finishProsAnnualCompCents.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Finish Pros Compensation ($yearLabel)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                                Text(
+                                    text = "Tracked separately • Straight income minus taxes (no benefits or 401k)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                )
+                            }
+                            TextButton(onClick = { showEditFinishProsDialog = true }) {
+                                Text("Edit")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Annual Total Comp",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                )
+                                Text(
+                                    text = if (finishProsAnnualCompCents > 0L) {
+                                        MoneyFormat.format(finishProsAnnualCompCents, wholeDollars = true)
+                                    } else {
+                                        "Not set"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "Tracked Deposits",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                )
+                                Text(
+                                    text = MoneyFormat.format(trackedCents, wholeDollars = true),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PositiveGreen,
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Taxes + Unlisted Acct",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                )
+                                Text(
+                                    text = MoneyFormat.format(taxesAndUnlistedCents, wholeDollars = true),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                        if (finishProsAnnualCompCents > 0L) {
+                            LinearProgressIndicator(
+                                progress = { trackedProgress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = "${summary.finishProsItems.size} deposit(s) tracked in linked accounts; remainder goes to taxes and unlisted account.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (summary.finishProsItems.isNotEmpty()) {
+                val displayedFp = if (showAllFinishProsItems) summary.finishProsItems else summary.finishProsItems.take(5)
+                items(displayedFp, key = { "fp_${it.id}" }) { tx ->
+                    CompEntryCard(
+                        tx = tx,
+                        accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
+                        dateFmt = dateFmt,
+                        onClick = { transferCandidate = tx },
+                    )
+                }
+                if (summary.finishProsItems.size > 5) {
+                    item {
+                        TextButton(onClick = { showAllFinishProsItems = !showAllFinishProsItems }) {
+                            Text(
+                                if (showAllFinishProsItems) {
+                                    "Show fewer Finish Pros deposits"
+                                } else {
+                                    "Show all ${summary.finishProsItems.size} Finish Pros deposits"
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -471,6 +642,40 @@ fun TotalCompContent(
             },
             dismissButton = {
                 TextButton(onClick = { transferCandidate = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showEditFinishProsDialog) {
+        var amountStr by remember(finishProsAnnualCompCents, selectedYear) {
+            mutableStateOf(
+                if (finishProsAnnualCompCents > 0L) "%.0f".format(finishProsAnnualCompCents / 100.0) else "55000",
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showEditFinishProsDialog = false },
+            title = { Text("Finish Pros Annual Comp ($selectedYear)") },
+            text = {
+                OutlinedTextField(
+                    value = amountStr,
+                    onValueChange = { amountStr = it },
+                    label = { Text("Annual Total Compensation ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cents = ((amountStr.replace("$", "").replace(",", "").trim().toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                        onSaveFinishProsAnnualComp(selectedYear, cents)
+                        showEditFinishProsDialog = false
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditFinishProsDialog = false }) { Text("Cancel") }
             },
         )
     }
