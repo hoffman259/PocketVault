@@ -314,6 +314,44 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun recurringDetectorMergesBankCsvAndSimpleFinAliasesAndDedupesOverlap() {
+        val accts = listOf(Account("a1", null, "Savor (...4821)", "Capital One", AccountType.CREDIT_CARD, 0L))
+        val txs = listOf(
+            // Netflix vs NETFLIX.COM across CSV + SimpleFIN with overlapping month
+            Transaction("n1", null, "fn1", "a1", LocalDate.of(2026, 3, 5), -1_549L, "NETFLIX.COM", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("n2", null, "fn2", "a1", LocalDate.of(2026, 4, 5), -1_549L, "NETFLIX.COM", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("n3", null, "fn3", "a1", LocalDate.of(2026, 5, 5), -1_549L, "NETFLIX.COM", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("n3_sfin", "ext_n3", "fn3s", "a1", LocalDate.of(2026, 5, 6), -1_549L, "Netflix", "Netflix", DefaultCategories.SUBSCRIPTIONS),
+            // YouTube Premium vs GOOGLE *YouTubePremium
+            Transaction("y1", null, "fy1", "a1", LocalDate.of(2026, 3, 10), -1_399L, "GOOGLE *YouTubePremium", "GOOGLE *YouTubePremium", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("y2", null, "fy2", "a1", LocalDate.of(2026, 4, 10), -1_399L, "GOOGLE *YouTubePremium", "GOOGLE *YouTubePremium", DefaultCategories.SUBSCRIPTIONS),
+            Transaction("y3", "ext_y3", "fy3", "a1", LocalDate.of(2026, 5, 10), -1_399L, "YouTube Premium", "YouTube Premium", DefaultCategories.SUBSCRIPTIONS),
+            // CFCU vs Withdrawal from CFCU Loan Payment
+            Transaction("cf1", null, "fc1", "a1", LocalDate.of(2026, 3, 15), -35_000L, "Withdrawal from CFCU Loan", "ACH Withdrawal CFCU Loan", DefaultCategories.PERSONAL),
+            Transaction("cf2", null, "fc2", "a1", LocalDate.of(2026, 4, 15), -35_000L, "Withdrawal from CFCU Loan", "ACH Withdrawal CFCU Loan", DefaultCategories.PERSONAL),
+            Transaction("cf3", "ext_cf3", "fc3", "a1", LocalDate.of(2026, 5, 15), -35_000L, "CFCU", "CFCU", DefaultCategories.PERSONAL),
+        )
+        val summary = FinanceAnalyticsEngine.detectRecurringCharges(txs, DefaultCategories.all, accts)
+        assertEquals(3, summary.monthly.size)
+        val netflix = summary.monthly.first { it.merchantKey == "netflix" }
+        assertEquals(3, netflix.occurrenceCount) // Overlap in May deduped from 4 -> 3!
+        assertTrue(summary.monthly.any { it.merchantKey == "youtubepremium" })
+        assertTrue(summary.monthly.any { it.merchantKey == "cfcu" })
+    }
+
+    @Test
+    fun duplicateFinderCatchesSimpleFinVsCsvOverlapAcrossCards() {
+        val txs = listOf(
+            Transaction("sfin1", "ext_1", "f1", "a_1370", LocalDate.of(2026, 12, 4), -75_000L, "Carolina Conceptions", "Carolina Conceptions", DefaultCategories.HEALTHCARE),
+            Transaction("csv1", null, "f2", "a_0428", LocalDate.of(2026, 12, 3), -75_000L, "Carolina Conceptions P", "CAROLINA CONCEPTIONS P", DefaultCategories.HEALTHCARE, importBatchId = "b1"),
+            Transaction("sfin2", "ext_2", "f3", "a_1370", LocalDate.of(2026, 11, 21), -2_000L, "Raleigh Wakefield", "Raleigh Wakefield", DefaultCategories.HEALTHCARE),
+            Transaction("csv2", null, "f4", "a_0428", LocalDate.of(2026, 11, 21), -2_000L, "Raleigh Wakefield 12", "RALEIGH WAKEFIELD 12", DefaultCategories.HEALTHCARE, importBatchId = "b1"),
+        )
+        val dups = FinanceAnalyticsEngine.findDuplicateTransactionIds(txs)
+        assertEquals(setOf("csv1", "csv2"), dups)
+    }
+
+    @Test
     fun accountTypeInferenceHandlesSavor529And401k() {
         assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
         assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))

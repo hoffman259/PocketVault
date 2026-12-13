@@ -1,6 +1,7 @@
 package com.pocketvault.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -165,6 +166,7 @@ private fun partitionAndSortAccounts(
 fun WealthScreen(
     state: VaultState,
     onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit = { _, _ -> },
+    onOpenCashFlowDetail: () -> Unit = {},
 ) {
     val portfolio = state.portfolio
     var editAccountsMode by remember { mutableStateOf(false) }
@@ -332,11 +334,25 @@ fun WealthScreen(
         if (state.cashFlow.isNotEmpty()) {
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenCashFlowDetail() },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("12-Month Cash Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("12-Month Cash Flow", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Breakdown ›",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                         Spacer(Modifier.height(8.dp))
                         CashFlowBarChart(months = state.cashFlow)
                         Spacer(Modifier.height(10.dp))

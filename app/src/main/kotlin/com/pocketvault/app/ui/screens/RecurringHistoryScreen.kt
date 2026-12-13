@@ -35,7 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
-import com.pocketvault.app.data.importer.TransactionFingerprint
+import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.domain.analytics.RecurringCadence
 import com.pocketvault.app.ui.components.MoneyFormat
 import com.pocketvault.app.ui.theme.CoralAlert
@@ -50,6 +50,7 @@ data class RecurringHistoryRequest(
     val merchantKey: String,
     val cadence: RecurringCadence,
     val alertId: String? = null,
+    val matchedMerchantKeys: Set<String> = emptySet(),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,22 +67,29 @@ fun RecurringHistoryScreen(
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 
     val windowLabel = when (request.cadence) {
-        RecurringCadence.MONTHLY -> "Last 12 Months"
-        RecurringCadence.YEARLY -> "Last 3 Years"
+        RecurringCadence.MONTHLY -> "Last 24 Months"
+        RecurringCadence.YEARLY -> "Last 5 Years"
     }
 
     val historyTxs = remember(state.transactions, request) {
         val cutoff = when (request.cadence) {
-            RecurringCadence.MONTHLY -> LocalDate.now().minusMonths(12)
-            RecurringCadence.YEARLY -> LocalDate.now().minusYears(3)
+            RecurringCadence.MONTHLY -> LocalDate.now().minusMonths(24)
+            RecurringCadence.YEARLY -> LocalDate.now().minusYears(5)
         }
-        state.transactions
+        val targetKeys = (request.matchedMerchantKeys + request.merchantKey).filter { it.isNotBlank() }.toSet()
+        val matched = state.transactions
             .filter { tx ->
                 !tx.isTransfer &&
                     tx.amountCents < 0L &&
                     !tx.postedDate.isBefore(cutoff) &&
-                    TransactionFingerprint.normalizeForFingerprint(tx.merchant) == request.merchantKey
+                    run {
+                        val txKey = FinanceAnalyticsEngine.recurringMerchantKey(tx)
+                        txKey.isNotEmpty() && targetKeys.any { target ->
+                            FinanceAnalyticsEngine.keysRepresentSameMerchant(txKey, target)
+                        }
+                    }
             }
+        FinanceAnalyticsEngine.dedupeOverlappingTransactions(matched)
             .sortedByDescending { it.postedDate }
     }
 

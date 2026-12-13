@@ -242,6 +242,7 @@ private fun RecurringChargesContent(
                                 merchantName = item.merchant,
                                 merchantKey = item.merchantKey,
                                 cadence = item.cadence,
+                                matchedMerchantKeys = item.matchedMerchantKeys,
                             ),
                         )
                     },
@@ -267,6 +268,7 @@ private fun RecurringChargesContent(
                                 merchantName = item.merchant,
                                 merchantKey = item.merchantKey,
                                 cadence = item.cadence,
+                                matchedMerchantKeys = item.matchedMerchantKeys,
                             ),
                         )
                     },

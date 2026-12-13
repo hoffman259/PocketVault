@@ -574,6 +574,36 @@ class VaultDatabase(
         writableDatabase.insertWithOnConflict("import_batches", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    fun deleteTransactionsByIds(ids: Collection<String>): Int {
+        if (ids.isEmpty()) return 0
+        val db = writableDatabase
+        var deleted = 0
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                deleted += db.delete("transactions", "id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return deleted
+    }
+
+    fun deleteImportBatch(batchId: String): Int {
+        val db = writableDatabase
+        var deletedTxs = 0
+        db.beginTransaction()
+        try {
+            deletedTxs = db.delete("transactions", "import_batch_id = ?", arrayOf(batchId))
+            db.delete("import_batches", "id = ?", arrayOf(batchId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return deletedTxs
+    }
+
     // --- Vault Settings ---
     fun getSetting(key: String): String? = readableDatabase.rawQuery(
         "SELECT setting_value FROM vault_settings WHERE setting_key = ?",

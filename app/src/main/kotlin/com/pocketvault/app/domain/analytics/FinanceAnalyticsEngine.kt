@@ -82,6 +82,7 @@ data class RecurringCharge(
     val nextExpectedDate: LocalDate,
     val occurrenceCount: Int,
     val merchantKey: String = "",
+    val matchedMerchantKeys: Set<String> = emptySet(),
 )
 
 data class RecurringSummary(
@@ -370,6 +371,64 @@ object FinanceAnalyticsEngine {
         )
     }
 
+    fun recurringMerchantKey(tx: Transaction): String {
+        val mKey = TransactionFingerprint.canonicalMerchantKey(tx.merchant)
+        return mKey.ifEmpty { TransactionFingerprint.canonicalMerchantKey(tx.rawDescription) }
+    }
+
+    fun keysRepresentSameMerchant(a: String, b: String): Boolean {
+        if (a == b) return true
+        val shorter = if (a.length <= b.length) a else b
+        val longer = if (a.length <= b.length) b else a
+        if (shorter.length < 4) return false
+        if (longer.startsWith(shorter) || longer.contains(shorter)) return true
+        // Handle bank CSV truncation (e.g. "harpsmillcreativeschool" vs "harpsmillcreativesc")
+        val commonPrefixLen = shorter.zip(longer).takeWhile { (c1, c2) -> c1 == c2 }.size
+        return commonPrefixLen >= 8
+    }
+
+    fun dedupeOverlappingTransactions(txs: List<Transaction>): List<Transaction> {
+        val dupIds = findDuplicateTransactionIds(txs)
+        return txs.filterNot { it.id in dupIds }
+            .sortedWith(compareBy<Transaction> { it.postedDate }.thenBy { it.id })
+    }
+
+    /**
+     * Identifies duplicate transactions caused by overlapping SimpleFIN syncs and bank CSV imports
+     * (same amount, within ±3 days, matching merchant alias, on the same account OR a SimpleFIN + CSV pair).
+     * Always prefers keeping the SimpleFIN-synced record (externalId != null) over a duplicate CSV row.
+     */
+    fun findDuplicateTransactionIds(txs: List<Transaction>): Set<String> {
+        // Put authoritative SimpleFIN rows first so duplicates from CSV imports are the ones removed
+        val ordered = txs.sortedWith(
+            compareByDescending<Transaction> { it.externalId != null }
+                .thenBy { it.postedDate }
+                .thenBy { it.id },
+        )
+        val kept = mutableListOf<Pair<Transaction, String>>()
+        val duplicateIds = mutableSetOf<String>()
+
+        for (tx in ordered) {
+            val txKey = recurringMerchantKey(tx)
+            val isDup = kept.any { (prev, prevKey) ->
+                if (prev.amountCents != tx.amountCents) return@any false
+                val daysApart = abs(java.time.temporal.ChronoUnit.DAYS.between(prev.postedDate, tx.postedDate))
+                if (daysApart > 3L) return@any false
+                val merchantMatches = txKey.isNotEmpty() && prevKey.isNotEmpty() && keysRepresentSameMerchant(prevKey, txKey)
+                if (!merchantMatches) return@any false
+                val sameAccount = prev.accountId == tx.accountId
+                val simpleFinVsFileImport = prev.externalId != null && tx.externalId == null && tx.importBatchId != null
+                sameAccount || simpleFinVsFileImport
+            }
+            if (isDup) {
+                duplicateIds += tx.id
+            } else {
+                kept += tx to txKey
+            }
+        }
+        return duplicateIds
+    }
+
     fun detectRecurringCharges(
         transactions: List<Transaction>,
         categories: List<Category>,
@@ -396,10 +455,54 @@ object FinanceAnalyticsEngine {
         val monthly = mutableListOf<RecurringCharge>()
         val yearly = mutableListOf<RecurringCharge>()
 
-        val byMerchant = expenses.groupBy { TransactionFingerprint.normalizeForFingerprint(it.merchant) }
-        for ((key, txs) in byMerchant) {
-            if (key.isEmpty() || key in ignoredMerchantKeys) continue
-            val sorted = txs.sortedBy { it.postedDate }
+        // Cluster transactions by canonical merchant key and merge bank CSV / SimpleFIN naming aliases
+        // (e.g. "Netflix" + "NETFLIX.COM", "YouTube Premium" + "GOOGLE *YouTubePremium", "CFCU" + "CFCU Auto Loan").
+        data class MerchantCluster(
+            val rootKey: String,
+            val keys: MutableSet<String>,
+            val txs: MutableList<Transaction>,
+        )
+
+        val rawGroups = expenses
+            .groupBy { recurringMerchantKey(it) }
+            .filterKeys { it.isNotEmpty() }
+            .entries
+            .sortedBy { it.key.length }
+
+        val clusters = mutableListOf<MerchantCluster>()
+        for ((key, txs) in rawGroups) {
+            val groupAccounts = txs.map { it.accountId }.toSet()
+            val groupAmounts = txs.map { abs(it.amountCents) }.sorted()
+            val groupMedian = groupAmounts[groupAmounts.size / 2]
+
+            val match = clusters.firstOrNull { cluster ->
+                val keyMatches = cluster.keys.any { existingKey -> keysRepresentSameMerchant(existingKey, key) }
+                if (!keyMatches) return@firstOrNull false
+                val sharesAccount = cluster.txs.any { it.accountId in groupAccounts }
+                val clusterAmounts = cluster.txs.map { abs(it.amountCents) }.sorted()
+                val clusterMedian = clusterAmounts[clusterAmounts.size / 2]
+                val similarAmount = clusterMedian > 0L &&
+                    (abs(groupMedian - clusterMedian) <= 300L || abs(groupMedian - clusterMedian).toDouble() / clusterMedian <= 0.20)
+                sharesAccount || similarAmount
+            }
+
+            if (match != null) {
+                match.keys.add(key)
+                match.txs.addAll(txs)
+            } else {
+                clusters += MerchantCluster(
+                    rootKey = key,
+                    keys = mutableSetOf(key),
+                    txs = txs.toMutableList(),
+                )
+            }
+        }
+
+        for (cluster in clusters) {
+            val key = cluster.rootKey
+            if (cluster.keys.any { it in ignoredMerchantKeys }) continue
+            val sorted = dedupeOverlappingTransactions(cluster.txs)
+            if (sorted.isEmpty()) continue
             val latest = sorted.last()
             val latestAmt = abs(latest.amountCents)
             val prevAmt = if (sorted.size >= 2) abs(sorted[sorted.size - 2].amountCents) else null
@@ -491,6 +594,7 @@ object FinanceAnalyticsEngine {
                     nextExpectedDate = nextDate,
                     occurrenceCount = sorted.size,
                     merchantKey = key,
+                    matchedMerchantKeys = cluster.keys.toSet(),
                 )
                 if (detectedCadence == RecurringCadence.MONTHLY) monthly += item else yearly += item
             }
@@ -592,7 +696,13 @@ object FinanceAnalyticsEngine {
         snapshots: List<BalanceSnapshot>,
         transactions: List<Transaction> = emptyList(),
         referenceDate: LocalDate = LocalDate.now(),
+        categories: List<Category> = emptyList(),
     ): PortfolioSummary {
+        val catMap = categories.associateBy { it.id }
+        val investmentAccountIds = accounts
+            .filter { it.type.isInvestment }
+            .map { it.id }
+            .toSet()
         val cashTotal = accounts
             .filter { !it.type.isLiability && !it.type.isInvestment }
             .sumOf { it.balanceCents }
@@ -637,13 +747,31 @@ object FinanceAnalyticsEngine {
             historyByDate[referenceDate] = netWorth
         }
 
-        // Backfill earlier monthly net worth points from non-transfer transaction cash flow
-        // when real balance snapshots don't yet extend back as far as transaction history.
+        // Backfill earlier monthly net worth points from deduplicated non-transfer cash flow
+        // (excluding investment trades and internal transfers/CC payments that don't change net worth).
         val anchorDate = historyByDate.keys.minOrNull() ?: referenceDate
         val anchorNetWorth = historyByDate[anchorDate] ?: netWorth
-        val earlierTxs = transactions.filter { tx ->
-            !tx.isTransfer && tx.postedDate.isBefore(anchorDate)
-        }
+        val transferKeywords = listOf(
+            "payment thank you",
+            "autopay",
+            "card payment",
+            "credit crd",
+            "mobile pymt",
+            "online payment",
+            "transfer to",
+            "transfer from",
+            "internal transfer",
+            "online transfer",
+        )
+        val earlierTxs = dedupeOverlappingTransactions(
+            transactions.filter { tx ->
+                if (tx.isTransfer || !tx.postedDate.isBefore(anchorDate)) return@filter false
+                if (tx.accountId in investmentAccountIds) return@filter false
+                if (catMap[tx.categoryId]?.isTransfer == true) return@filter false
+                val text = "${tx.merchant} ${tx.rawDescription}".lowercase()
+                transferKeywords.none { kw -> text.contains(kw) }
+            },
+        )
         if (earlierTxs.isNotEmpty() && accounts.isNotEmpty()) {
             val earliestTxMonth = YearMonth.from(earlierTxs.minOf { it.postedDate })
             val anchorMonth = YearMonth.from(anchorDate)

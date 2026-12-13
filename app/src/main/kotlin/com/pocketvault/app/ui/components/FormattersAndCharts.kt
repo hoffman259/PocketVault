@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -160,117 +161,148 @@ fun NetWorthLineChart(
 
     val minValLong = points.minOf { it.netWorthCents }
     val maxValLong = points.maxOf { it.netWorthCents }
+    val midValLong = (minValLong + maxValLong) / 2L
+
+    fun formatCompactAxis(cents: Long): String {
+        val dollars = cents / 100.0
+        val absD = kotlin.math.abs(dollars)
+        val sign = if (dollars < 0) "-" else ""
+        return when {
+            absD >= 1_000_000.0 -> "$sign$${"%.1f".format(absD / 1_000_000.0)}M"
+            absD >= 10_000.0 -> "$sign$${"%.0f".format(absD / 1_000.0)}k"
+            absD >= 1_000.0 -> "$sign$${"%.1f".format(absD / 1_000.0)}k"
+            else -> MoneyFormat.format(cents, wholeDollars = true)
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         val inspected = selectedIdx?.let { points.getOrNull(it) }
+        if (inspected != null) {
+            Text(
+                text = "${inspected.date.format(fullDateFmt)}: ${MoneyFormat.format(inspected.netWorthCents, wholeDollars = true)}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = lineColor,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+        }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(175.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "High: ${MoneyFormat.format(maxValLong, wholeDollars = true)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (inspected != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(56.dp)
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
                 Text(
-                    text = "${inspected.date.format(fullDateFmt)}: ${MoneyFormat.format(inspected.netWorthCents, wholeDollars = true)}",
+                    text = formatCompactAxis(maxValLong),
                     style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = lineColor,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
                 Text(
-                    text = "Low: ${MoneyFormat.format(minValLong, wholeDollars = true)}",
+                    text = formatCompactAxis(midValLong),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = formatCompactAxis(minValLong),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(175.dp)
-                .padding(horizontal = 4.dp, vertical = 8.dp)
-                .pointerInput(points) {
-                    detectTapGestures { offset ->
-                        if (points.size == 1) {
-                            selectedIdx = 0
-                        } else {
-                            val step = size.width.toFloat() / (points.size - 1).coerceAtLeast(1)
-                            val idx = (offset.x / step).toInt().coerceIn(0, points.lastIndex)
-                            selectedIdx = idx
+            Spacer(Modifier.width(6.dp))
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                    .pointerInput(points) {
+                        detectTapGestures { offset ->
+                            if (points.size == 1) {
+                                selectedIdx = 0
+                            } else {
+                                val step = size.width.toFloat() / (points.size - 1).coerceAtLeast(1)
+                                val idx = (offset.x / step).toInt().coerceIn(0, points.lastIndex)
+                                selectedIdx = idx
+                            }
                         }
-                    }
-                },
-        ) {
-            // Subtle horizontal reference gridlines
-            listOf(0.1f, 0.5f, 0.9f).forEach { frac ->
-                val gy = size.height * frac
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, gy),
-                    end = Offset(size.width, gy),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
-
-            val minVal = minValLong.toFloat()
-            val maxVal = maxValLong.toFloat()
-            val range = (maxVal - minVal).coerceAtLeast(1f)
-            val usableH = (size.height - 24f).coerceAtLeast(1f)
-
-            val coords = if (points.size == 1) {
-                listOf(Offset(size.width / 2f, size.height / 2f))
-            } else {
-                val stepX = size.width / (points.size - 1).coerceAtLeast(1)
-                points.mapIndexed { idx, pt ->
-                    val x = idx * stepX
-                    val normY = if (maxVal == minVal) 0.5f else (pt.netWorthCents - minVal) / range
-                    val y = size.height - (normY * usableH) - 12f
-                    Offset(x, y)
-                }
-            }
-
-            if (coords.size >= 2) {
-                val linePath = Path().apply {
-                    moveTo(coords.first().x, coords.first().y)
-                    coords.drop(1).forEach { lineTo(it.x, it.y) }
-                }
-                val areaPath = Path().apply {
-                    addPath(linePath)
-                    lineTo(coords.last().x, size.height)
-                    lineTo(coords.first().x, size.height)
-                    close()
-                }
-                drawPath(areaPath, color = fillColor)
-                drawPath(linePath, color = lineColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-            }
-
-            val showAllDots = coords.size <= 14
-            coords.forEachIndexed { idx, pt ->
-                val isSelected = selectedIdx == idx
-                if (isSelected) {
+                    },
+            ) {
+                // Subtle horizontal reference gridlines aligned with Y-axis labels
+                listOf(0.08f, 0.5f, 0.92f).forEach { frac ->
+                    val gy = size.height * frac
                     drawLine(
-                        color = lineColor.copy(alpha = 0.4f),
-                        start = Offset(pt.x, 0f),
-                        end = Offset(pt.x, size.height),
-                        strokeWidth = 1.5.dp.toPx(),
+                        color = gridColor,
+                        start = Offset(0f, gy),
+                        end = Offset(size.width, gy),
+                        strokeWidth = 1.dp.toPx(),
                     )
-                    drawCircle(color = lineColor, radius = 6.dp.toPx(), center = pt)
-                } else if (showAllDots || idx == 0 || idx == coords.lastIndex) {
-                    drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = pt)
+                }
+
+                val minVal = minValLong.toFloat()
+                val maxVal = maxValLong.toFloat()
+                val range = (maxVal - minVal).coerceAtLeast(1f)
+                val usableH = (size.height - 24f).coerceAtLeast(1f)
+
+                val coords = if (points.size == 1) {
+                    listOf(Offset(size.width / 2f, size.height / 2f))
+                } else {
+                    val stepX = size.width / (points.size - 1).coerceAtLeast(1)
+                    points.mapIndexed { idx, pt ->
+                        val x = idx * stepX
+                        val normY = if (maxVal == minVal) 0.5f else (pt.netWorthCents - minVal) / range
+                        val y = size.height - (normY * usableH) - 12f
+                        Offset(x, y)
+                    }
+                }
+
+                if (coords.size >= 2) {
+                    val linePath = Path().apply {
+                        moveTo(coords.first().x, coords.first().y)
+                        coords.drop(1).forEach { lineTo(it.x, it.y) }
+                    }
+                    val areaPath = Path().apply {
+                        addPath(linePath)
+                        lineTo(coords.last().x, size.height)
+                        lineTo(coords.first().x, size.height)
+                        close()
+                    }
+                    drawPath(areaPath, color = fillColor)
+                    drawPath(linePath, color = lineColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+                }
+
+                val showAllDots = coords.size <= 14
+                coords.forEachIndexed { idx, pt ->
+                    val isSelected = selectedIdx == idx
+                    if (isSelected) {
+                        drawLine(
+                            color = lineColor.copy(alpha = 0.4f),
+                            start = Offset(pt.x, 0f),
+                            end = Offset(pt.x, size.height),
+                            strokeWidth = 1.5.dp.toPx(),
+                        )
+                        drawCircle(color = lineColor, radius = 6.dp.toPx(), center = pt)
+                    } else if (showAllDots || idx == 0 || idx == coords.lastIndex) {
+                        drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = pt)
+                    }
                 }
             }
         }
-        // Sample at most 5 evenly spaced X-axis labels so they never crowd
+        // Sample at most 5 evenly spaced X-axis labels aligned under the chart area
         val labelIndices = when {
             points.size <= 5 -> points.indices.toList()
             else -> listOf(0, points.lastIndex / 3, (points.lastIndex * 2) / 3, points.lastIndex).distinct()
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 62.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             labelIndices.forEach { idx ->

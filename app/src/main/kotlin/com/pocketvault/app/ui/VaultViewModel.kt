@@ -302,6 +302,28 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cleanupDuplicateTransactions() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val removed = repository.cleanupDuplicateTransactions()
+            _isBusy.value = false
+            _statusMessage.value = if (removed > 0) {
+                "Removed $removed duplicate transaction(s)."
+            } else {
+                "No duplicate transactions found."
+            }
+        }
+    }
+
+    fun deleteImportBatch(batchId: String, fileName: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val removed = repository.deleteImportBatch(batchId)
+            _isBusy.value = false
+            _statusMessage.value = "Removed '$fileName' ($removed transactions deleted)."
+        }
+    }
+
     fun dismissAlert(alertId: String) {
         viewModelScope.launch {
             repository.dismissAlert(alertId)

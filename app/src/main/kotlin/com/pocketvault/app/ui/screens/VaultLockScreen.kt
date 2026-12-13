@@ -112,21 +112,6 @@ fun VaultLockScreen(
                     modifier = Modifier.padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (!isInitialized) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 14.dp),
-                        ) {
-                            Checkbox(checked = loadSample, onCheckedChange = { loadSample = it })
-                            Text(
-                                text = "Load 6 months of sample data to explore (removable anytime)",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-
                     if (errorText != null) {
                         Text(
                             text = errorText!!,
@@ -140,7 +125,7 @@ fun VaultLockScreen(
                     Button(
                         onClick = {
                             errorText = null
-                            onAuthenticateFingerprint(!isInitialized, loadSample) { errorText = it }
+                            onAuthenticateFingerprint(!isInitialized, false) { errorText = it }
                         },
                         enabled = !isBusy,
                         modifier = Modifier

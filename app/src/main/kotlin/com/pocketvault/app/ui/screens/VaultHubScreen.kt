@@ -60,8 +60,12 @@ import com.pocketvault.app.BuildConfig
 import com.pocketvault.app.data.PendingBatchImportPreview
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.model.AccountType
+import com.pocketvault.app.data.model.ImportSourceType
 import com.pocketvault.app.data.update.AppUpdateInfo
 import com.pocketvault.app.ui.components.MoneyFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun VaultHubScreen(
@@ -77,6 +81,8 @@ fun VaultHubScreen(
     onDisconnectSimpleFin: () -> Unit,
     onAddManualAccount: (name: String, institution: String, type: AccountType, balanceCents: Long) -> Unit,
     onPickImportFiles: (targetAccountId: String) -> Unit,
+    onCleanupDuplicates: () -> Unit = {},
+    onDeleteImportBatch: (batchId: String, fileName: String) -> Unit = { _, _ -> },
     onReparsePdfWithOllama: (targetAccountId: String) -> Unit,
     onCommitImport: (targetAccountId: String, invertAmounts: Boolean) -> Unit,
     onDismissImportPreview: () -> Unit,
@@ -96,6 +102,12 @@ fun VaultHubScreen(
 ) {
     var setupToken by remember { mutableStateOf("") }
     var showAddAccountDialog by remember { mutableStateOf(false) }
+    var showImportedFilesDialog by remember { mutableStateOf(false) }
+    val importedFileBatches = remember(state.importBatches) {
+        state.importBatches
+            .filter { it.sourceType != ImportSourceType.SIMPLEFIN }
+            .sortedByDescending { it.importedAtEpochMs }
+    }
     var selectedImportAccountId by remember(state.accounts) {
         mutableStateOf(
             state.accounts.firstOrNull()?.id ?: "acct_default_import",
@@ -165,6 +177,20 @@ fun VaultHubScreen(
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Add Account")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = { showImportedFilesDialog = true }) {
+                            Text(
+                                if (importedFileBatches.isEmpty()) {
+                                    "Imported Files"
+                                } else {
+                                    "Imported Files (${importedFileBatches.size})"
+                                },
+                            )
+                        }
+                        OutlinedButton(onClick = onCleanupDuplicates, enabled = !isBusy) {
+                            Text("Remove Duplicates")
                         }
                     }
                 }
@@ -361,38 +387,7 @@ fun VaultHubScreen(
             }
         }
 
-        // 5. Sample Data Toggle
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Science, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sample Data Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                    Text(
-                        text = "Try out all dashboards, net worth charts, budgets, and increasing-spend alerts with 6 months of realistic US sample data. Clearing removes only sample rows.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(onClick = onLoadSampleData, enabled = !isBusy) {
-                            Text(if (state.isSampleDataLoaded) "Reload Sample Data" else "Load Sample Data")
-                        }
-                        if (state.isSampleDataLoaded) {
-                            OutlinedButton(onClick = onClearSampleData, enabled = !isBusy) {
-                                Text("Clear Sample Data")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Privacy, Biometrics & Encrypted Backup
+        // 5. Privacy, Biometrics & Encrypted Backup
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -599,6 +594,97 @@ fun VaultHubScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddAccountDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Imported Files History Dialog
+    if (showImportedFilesDialog) {
+        val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
+        val batchAccountMap = remember(state.transactions, acctMap) {
+            state.transactions
+                .mapNotNull { tx -> tx.importBatchId?.let { batchId -> batchId to acctMap[tx.accountId]?.shortAccountLabel } }
+                .groupBy({ it.first }, { it.second })
+                .mapValues { (_, labels) -> labels.filterNotNull().firstOrNull() }
+        }
+        val tsFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy • h:mm a") }
+
+        AlertDialog(
+            onDismissRequest = { showImportedFilesDialog = false },
+            title = { Text("Imported Files (${importedFileBatches.size})") },
+            text = {
+                if (importedFileBatches.isEmpty()) {
+                    Text(
+                        text = "No CSV, Excel, or PDF files have been imported yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(importedFileBatches, key = { it.id }) { batch ->
+                            val importedAt = Instant.ofEpochMilli(batch.importedAtEpochMs)
+                                .atZone(ZoneId.systemDefault())
+                                .format(tsFmt)
+                            val acctLabel = batchAccountMap[batch.id]
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = batch.fileName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (!acctLabel.isNullOrBlank()) {
+                                        Text(
+                                            text = acctLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                    Text(
+                                        text = "${batch.sourceType.name} • ${batch.rowCount} added • ${batch.duplicateCount} dupes skipped",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = importedAt,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteImportBatch(batch.id, batch.fileName) },
+                                    enabled = !isBusy,
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Undo import ${batch.fileName}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(top = 6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showImportedFilesDialog = false }) { Text("Close") }
             },
         )
     }

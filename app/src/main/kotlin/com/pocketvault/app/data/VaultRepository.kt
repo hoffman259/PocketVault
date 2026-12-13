@@ -268,6 +268,7 @@ class VaultRepository(private val appContext: Context) {
             snapshots = snapshots,
             transactions = transactions,
             referenceDate = today,
+            categories = categories,
         )
 
         _state.value = VaultState(
@@ -680,6 +681,23 @@ class VaultRepository(private val appContext: Context) {
         if (categoryId in protectedIds) return@withContext
         database.deleteCategory(categoryId)
         refreshState()
+    }
+
+    suspend fun cleanupDuplicateTransactions(): Int = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext 0
+        val allTxs = database.getAllTransactions()
+        val dupIds = FinanceAnalyticsEngine.findDuplicateTransactionIds(allTxs)
+        if (dupIds.isEmpty()) return@withContext 0
+        val deleted = database.deleteTransactionsByIds(dupIds)
+        refreshState()
+        deleted
+    }
+
+    suspend fun deleteImportBatch(batchId: String): Int = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext 0
+        val deleted = database.deleteImportBatch(batchId)
+        refreshState()
+        deleted
     }
 
     suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {

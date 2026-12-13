@@ -46,6 +46,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pocketvault.app.ui.VaultViewModel
+import com.pocketvault.app.ui.screens.CashFlowDetailScreen
 import com.pocketvault.app.ui.screens.OverviewScreen
 import com.pocketvault.app.ui.screens.RecurringHistoryRequest
 import com.pocketvault.app.ui.screens.RecurringHistoryScreen
@@ -214,6 +215,7 @@ private fun PocketVaultRoot(
     var spendingSubTab by remember { mutableIntStateOf(0) }
     val navBackStack = remember { mutableStateListOf<NavDestination>() }
     var activeRecurringHistory by remember { mutableStateOf<RecurringHistoryRequest?>(null) }
+    var showCashFlowDetail by remember { mutableStateOf(false) }
 
     fun navigateTo(newTab: Int, newSpendingSubTab: Int = spendingSubTab) {
         val current = NavDestination(selectedTab, spendingSubTab)
@@ -239,6 +241,17 @@ private fun PocketVaultRoot(
             onBack = { activeRecurringHistory = null },
             onClearAlert = { alertId -> viewModel.dismissAlert(alertId) },
             onMarkNotRecurring = { key, name -> viewModel.ignoreRecurringMerchant(key, name) },
+        )
+        return
+    }
+
+    if (showCashFlowDetail) {
+        BackHandler(enabled = true) {
+            showCashFlowDetail = false
+        }
+        CashFlowDetailScreen(
+            state = state,
+            onBack = { showCashFlowDetail = false },
         )
         return
     }
@@ -343,6 +356,7 @@ private fun PocketVaultRoot(
                 PocketTab.WEALTH -> WealthScreen(
                     state = state,
                     onSaveAccountLayout = { ids, groups -> viewModel.saveAccountLayout(ids, groups) },
+                    onOpenCashFlowDetail = { showCashFlowDetail = true },
                 )
                 PocketTab.VAULT -> VaultHubScreen(
                     state = state,
@@ -380,6 +394,8 @@ private fun PocketVaultRoot(
                             }
                         }
                     },
+                    onCleanupDuplicates = { viewModel.cleanupDuplicateTransactions() },
+                    onDeleteImportBatch = { id, name -> viewModel.deleteImportBatch(id, name) },
                     onReparsePdfWithOllama = { acctId -> viewModel.reparsePendingPdfWithOllama(acctId) },
                     onCommitImport = { acctId, invert -> viewModel.commitPendingImport(acctId, invert) },
                     onDismissImportPreview = { viewModel.dismissImportPreview() },

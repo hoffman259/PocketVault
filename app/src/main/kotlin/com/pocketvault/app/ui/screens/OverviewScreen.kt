@@ -105,17 +105,12 @@ fun OverviewScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Everything is encrypted on your phone. Link SimpleFIN Bridge, import CSV/Excel/PDF statements, or load sample data to try out all charts and alerts.",
+                            text = "Everything is encrypted on your phone. Link SimpleFIN Bridge or import CSV/Excel/PDF statements in the Vault tab to get started.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onLoadSampleData) {
-                                Text("Load Sample Data")
-                            }
-                            OutlinedButton(onClick = onNavigateToVaultHub) {
-                                Text("Link / Import")
-                            }
+                        Button(onClick = onNavigateToVaultHub) {
+                            Text("Link / Import")
                         }
                     }
                 }
