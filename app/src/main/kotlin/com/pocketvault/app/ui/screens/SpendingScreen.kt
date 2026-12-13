@@ -1,6 +1,7 @@
 package com.pocketvault.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -29,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
@@ -50,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.model.Category
 import com.pocketvault.app.data.model.Transaction
 import com.pocketvault.app.domain.analytics.RecurringCharge
 import com.pocketvault.app.domain.analytics.Timeframe
@@ -75,6 +81,8 @@ fun SpendingScreen(
     onDismissAllAlerts: () -> Unit,
     onRestoreDismissedAlerts: () -> Unit,
     onOpenRecurringHistory: (RecurringHistoryRequest) -> Unit,
+    onSaveCategory: (id: String?, name: String, colorHex: Long) -> Unit = { _, _, _ -> },
+    onDeleteCategory: (id: String, name: String) -> Unit = { _, _ -> },
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = selectedSubTab) {
@@ -136,6 +144,8 @@ fun SpendingScreen(
             state = state,
             onSelectTimeframe = onSelectTimeframe,
             onRecategorize = onRecategorize,
+            onSaveCategory = onSaveCategory,
+            onDeleteCategory = onDeleteCategory,
         )
     }
 }
@@ -278,46 +288,79 @@ private fun RecurringChargeCard(
             .clickable { onClick() },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(item.merchant, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
                 Text(
-                    text = "${item.categoryName} • Last: ${item.lastChargedDate} • Next: ${item.nextExpectedDate}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = item.merchant,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
                 )
                 if (!item.accountLabel.isNullOrBlank()) {
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Account: ${item.accountLabel}",
+                        text = item.accountLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium,
                     )
                 }
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = MoneyFormat.format(item.latestAmountCents) + if (item.cadence.name == "MONTHLY") "/mo" else "/yr",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (priceDelta > 100L) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = "↑ +${MoneyFormat.format(priceDelta)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CoralAlert,
-                        fontWeight = FontWeight.Bold,
-                    )
-                } else {
-                    Text(
-                        text = "${MoneyFormat.format(item.estimatedAnnualCents, wholeDollars = true)}/yr",
+                        text = item.categoryName,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        text = "Last charge: ${item.lastChargedDate}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Next charge: ${item.nextExpectedDate}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = MoneyFormat.format(item.latestAmountCents) + if (item.cadence.name == "MONTHLY") "/mo" else "/yr",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (priceDelta > 100L) {
+                        Text(
+                            text = "↑ +${MoneyFormat.format(priceDelta)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CoralAlert,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        Text(
+                            text = "${MoneyFormat.format(item.estimatedAnnualCents, wholeDollars = true)}/yr",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -329,10 +372,13 @@ private fun SpendingBreakdownContent(
     state: VaultState,
     onSelectTimeframe: (Timeframe) -> Unit,
     onRecategorize: (tx: Transaction, newCategoryId: String, createRule: Boolean, customPattern: String?) -> Unit,
+    onSaveCategory: (id: String?, name: String, colorHex: Long) -> Unit,
+    onDeleteCategory: (id: String, name: String) -> Unit,
 ) {
     var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var editingTx by remember { mutableStateOf<Transaction?>(null) }
+    var showManageCategories by remember { mutableStateOf(false) }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val uncategorizedCount = remember(state.transactions) {
@@ -393,6 +439,23 @@ private fun SpendingBreakdownContent(
                         .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Spending by Category",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        TextButton(onClick = { showManageCategories = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Edit Categories")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     DonutChart(
                         slices = state.spendingBreakdown.byCategory.take(8).map {
                             DonutSlice(
@@ -677,6 +740,197 @@ private fun SpendingBreakdownContent(
             },
             dismissButton = {
                 TextButton(onClick = { editingTx = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showManageCategories) {
+        ManageCategoriesDialog(
+            categories = state.categories,
+            onSaveCategory = onSaveCategory,
+            onDeleteCategory = onDeleteCategory,
+            onDismiss = { showManageCategories = false },
+        )
+    }
+}
+
+private val CategoryColorPalette = listOf(
+    0xFF2E7D32L,
+    0xFFEF6C00L,
+    0xFF1565C0L,
+    0xFF00838FL,
+    0xFF6A1B9AL,
+    0xFF455A64L,
+    0xFFC2185BL,
+    0xFFD32F2FL,
+    0xFF0277BDL,
+    0xFF8E24AAL,
+    0xFF5D4037L,
+    0xFF558B2FL,
+)
+
+@Composable
+private fun ManageCategoriesDialog(
+    categories: List<Category>,
+    onSaveCategory: (id: String?, name: String, colorHex: Long) -> Unit,
+    onDeleteCategory: (id: String, name: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val spendingCategories = remember(categories) {
+        categories
+            .filter { !it.isIncome && !it.isTransfer }
+            .sortedBy { it.name.lowercase() }
+    }
+    var editingCategory by remember { mutableStateOf<Category?>(null) }
+    var creatingNew by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Spending Categories")
+                TextButton(onClick = { creatingNew = true }) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Add")
+                }
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(spendingCategories, key = { it.id }) { cat ->
+                    val canDelete = cat.id != DefaultCategories.UNCATEGORIZED
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(Color(cat.colorHex)),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = cat.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { editingCategory = cat },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit ${cat.name}", modifier = Modifier.size(18.dp))
+                        }
+                        if (canDelete) {
+                            IconButton(
+                                onClick = { onDeleteCategory(cat.id, cat.name) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete ${cat.name}",
+                                    tint = CoralAlert,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done") }
+        },
+    )
+
+    if (creatingNew || editingCategory != null) {
+        val target = editingCategory
+        var name by remember(target, creatingNew) { mutableStateOf(target?.name ?: "") }
+        var selectedColor by remember(target, creatingNew) {
+            mutableStateOf(target?.colorHex ?: CategoryColorPalette.first())
+        }
+        AlertDialog(
+            onDismissRequest = {
+                creatingNew = false
+                editingCategory = null
+            },
+            title = { Text(if (target == null) "New Spending Category" else "Edit Category") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Category Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = "Color",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CategoryColorPalette.chunked(6).forEach { rowColors ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowColors.forEach { hex ->
+                                    val isChosen = selectedColor == hex
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(hex))
+                                            .then(
+                                                if (isChosen) {
+                                                    Modifier.border(
+                                                        width = 3.dp,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        shape = CircleShape,
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clickable { selectedColor = hex },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = name.trim().isNotEmpty(),
+                    onClick = {
+                        onSaveCategory(target?.id, name.trim(), selectedColor)
+                        creatingNew = false
+                        editingCategory = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        creatingNew = false
+                        editingCategory = null
+                    },
+                ) { Text("Cancel") }
             },
         )
     }

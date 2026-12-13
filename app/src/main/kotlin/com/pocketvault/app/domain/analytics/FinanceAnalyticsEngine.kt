@@ -590,6 +590,8 @@ object FinanceAnalyticsEngine {
         accounts: List<Account>,
         holdings: List<Holding>,
         snapshots: List<BalanceSnapshot>,
+        transactions: List<Transaction> = emptyList(),
+        referenceDate: LocalDate = LocalDate.now(),
     ): PortfolioSummary {
         val cashTotal = accounts
             .filter { !it.type.isLiability && !it.type.isInvestment }
@@ -618,7 +620,7 @@ object FinanceAnalyticsEngine {
             .sortedByDescending { it.totalCents }
 
         val accountTypeMap = accounts.associate { it.id to it.type }
-        val history = snapshots
+        val snapshotHistory = snapshots
             .groupBy { it.snapshotDate }
             .toSortedMap()
             .map { (date, dateSnaps) ->
@@ -628,6 +630,43 @@ object FinanceAnalyticsEngine {
                 }
                 NetWorthPoint(date, nw)
             }
+
+        val historyByDate = linkedMapOf<LocalDate, Long>()
+        snapshotHistory.forEach { historyByDate[it.date] = it.netWorthCents }
+        if (accounts.isNotEmpty() && historyByDate.isEmpty()) {
+            historyByDate[referenceDate] = netWorth
+        }
+
+        // Backfill earlier monthly net worth points from non-transfer transaction cash flow
+        // when real balance snapshots don't yet extend back as far as transaction history.
+        val anchorDate = historyByDate.keys.minOrNull() ?: referenceDate
+        val anchorNetWorth = historyByDate[anchorDate] ?: netWorth
+        val earlierTxs = transactions.filter { tx ->
+            !tx.isTransfer && tx.postedDate.isBefore(anchorDate)
+        }
+        if (earlierTxs.isNotEmpty() && accounts.isNotEmpty()) {
+            val earliestTxMonth = YearMonth.from(earlierTxs.minOf { it.postedDate })
+            val anchorMonth = YearMonth.from(anchorDate)
+            val netFlowByMonth = earlierTxs
+                .groupBy { YearMonth.from(it.postedDate) }
+                .mapValues { (_, txs) -> txs.sumOf { it.amountCents } }
+
+            var runningNetWorth = anchorNetWorth
+            var cursorMonth = anchorMonth
+            while (!cursorMonth.isBefore(earliestTxMonth)) {
+                val monthFlow = netFlowByMonth[cursorMonth] ?: 0L
+                runningNetWorth -= monthFlow
+                val prevMonthEnd = cursorMonth.minusMonths(1).atEndOfMonth()
+                if (prevMonthEnd.isBefore(anchorDate) && prevMonthEnd !in historyByDate) {
+                    historyByDate[prevMonthEnd] = runningNetWorth
+                }
+                cursorMonth = cursorMonth.minusMonths(1)
+            }
+        }
+
+        val history = historyByDate.entries
+            .sortedBy { it.key }
+            .map { NetWorthPoint(it.key, it.value) }
 
         return PortfolioSummary(
             netWorthCents = netWorth,

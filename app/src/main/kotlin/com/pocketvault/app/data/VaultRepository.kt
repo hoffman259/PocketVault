@@ -262,7 +262,13 @@ class VaultRepository(private val appContext: Context) {
             .filterNot { it.id in dismissedIds }
         val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today)
         val budgetProgress = FinanceAnalyticsEngine.computeBudgetProgress(budgets, transactions, categories, today)
-        val portfolio = FinanceAnalyticsEngine.computePortfolioSummary(accounts, holdings, snapshots)
+        val portfolio = FinanceAnalyticsEngine.computePortfolioSummary(
+            accounts = accounts,
+            holdings = holdings,
+            snapshots = snapshots,
+            transactions = transactions,
+            referenceDate = today,
+        )
 
         _state.value = VaultState(
             isInitialized = true,
@@ -637,6 +643,44 @@ class VaultRepository(private val appContext: Context) {
             )
             refreshState()
         }
+
+    suspend fun saveCategory(
+        id: String?,
+        name: String,
+        colorHex: Long,
+    ) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return@withContext
+        val existing = id?.let { targetId -> database.getAllCategories().firstOrNull { it.id == targetId } }
+        val category = if (existing != null) {
+            existing.copy(name = trimmed, colorHex = colorHex)
+        } else {
+            Category(
+                id = "cat_custom_${UUID.randomUUID().toString().take(8)}",
+                name = trimmed,
+                colorHex = colorHex,
+                isIncome = false,
+                isTransfer = false,
+                isSystem = false,
+            )
+        }
+        database.upsertCategory(category)
+        refreshState()
+    }
+
+    suspend fun deleteCategory(categoryId: String) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val protectedIds = setOf(
+            DefaultCategories.UNCATEGORIZED,
+            DefaultCategories.TRANSFERS,
+            DefaultCategories.INCOME,
+            DefaultCategories.INVESTMENTS,
+        )
+        if (categoryId in protectedIds) return@withContext
+        database.deleteCategory(categoryId)
+        refreshState()
+    }
 
     suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {
         db?.deleteRule(ruleId)

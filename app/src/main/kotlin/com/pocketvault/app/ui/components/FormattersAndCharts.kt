@@ -2,6 +2,7 @@ package com.pocketvault.app.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -25,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.domain.analytics.MonthlyCashFlow
@@ -129,9 +135,9 @@ fun NetWorthLineChart(
     points: List<NetWorthPoint>,
     modifier: Modifier = Modifier,
 ) {
-    if (points.size < 2) {
+    if (points.isEmpty()) {
         Text(
-            text = "Sync or import over time to see your net worth curve.",
+            text = "Sync or import accounts to see your wealth over time.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = modifier.padding(vertical = 16.dp),
@@ -140,51 +146,136 @@ fun NetWorthLineChart(
     }
     val lineColor = MaterialTheme.colorScheme.primary
     val fillColor = lineColor.copy(alpha = 0.14f)
-    val dateFmt = DateTimeFormatter.ofPattern("MMM")
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val spanDays = if (points.size >= 2) {
+        java.time.temporal.ChronoUnit.DAYS.between(points.first().date, points.last().date)
+    } else {
+        0L
+    }
+    val dateFmt = remember(spanDays) {
+        if (spanDays > 300L) DateTimeFormatter.ofPattern("MMM ''yy") else DateTimeFormatter.ofPattern("MMM d")
+    }
+    val fullDateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
+    var selectedIdx by remember(points) { mutableStateOf<Int?>(null) }
+
+    val minValLong = points.minOf { it.netWorthCents }
+    val maxValLong = points.maxOf { it.netWorthCents }
 
     Column(modifier = modifier.fillMaxWidth()) {
+        val inspected = selectedIdx?.let { points.getOrNull(it) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "High: ${MoneyFormat.format(maxValLong, wholeDollars = true)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (inspected != null) {
+                Text(
+                    text = "${inspected.date.format(fullDateFmt)}: ${MoneyFormat.format(inspected.netWorthCents, wholeDollars = true)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = lineColor,
+                )
+            } else {
+                Text(
+                    text = "Low: ${MoneyFormat.format(minValLong, wholeDollars = true)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(150.dp)
-                .padding(horizontal = 4.dp, vertical = 8.dp),
+                .height(175.dp)
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .pointerInput(points) {
+                    detectTapGestures { offset ->
+                        if (points.size == 1) {
+                            selectedIdx = 0
+                        } else {
+                            val step = size.width.toFloat() / (points.size - 1).coerceAtLeast(1)
+                            val idx = (offset.x / step).toInt().coerceIn(0, points.lastIndex)
+                            selectedIdx = idx
+                        }
+                    }
+                },
         ) {
-            val minVal = points.minOf { it.netWorthCents }.toFloat()
-            val maxVal = points.maxOf { it.netWorthCents }.toFloat()
+            // Subtle horizontal reference gridlines
+            listOf(0.1f, 0.5f, 0.9f).forEach { frac ->
+                val gy = size.height * frac
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, gy),
+                    end = Offset(size.width, gy),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+
+            val minVal = minValLong.toFloat()
+            val maxVal = maxValLong.toFloat()
             val range = (maxVal - minVal).coerceAtLeast(1f)
-            val stepX = size.width / (points.size - 1).coerceAtLeast(1)
+            val usableH = (size.height - 24f).coerceAtLeast(1f)
 
-            val coords = points.mapIndexed { idx, pt ->
-                val x = idx * stepX
-                val normY = (pt.netWorthCents - minVal) / range
-                val y = size.height - (normY * (size.height - 20f)) - 10f
-                Offset(x, y)
-            }
-
-            val linePath = Path().apply {
-                moveTo(coords.first().x, coords.first().y)
-                coords.drop(1).forEach { lineTo(it.x, it.y) }
-            }
-            val areaPath = Path().apply {
-                addPath(linePath)
-                lineTo(coords.last().x, size.height)
-                lineTo(coords.first().x, size.height)
-                close()
+            val coords = if (points.size == 1) {
+                listOf(Offset(size.width / 2f, size.height / 2f))
+            } else {
+                val stepX = size.width / (points.size - 1).coerceAtLeast(1)
+                points.mapIndexed { idx, pt ->
+                    val x = idx * stepX
+                    val normY = if (maxVal == minVal) 0.5f else (pt.netWorthCents - minVal) / range
+                    val y = size.height - (normY * usableH) - 12f
+                    Offset(x, y)
+                }
             }
 
-            drawPath(areaPath, color = fillColor)
-            drawPath(linePath, color = lineColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
-            coords.forEach { pt ->
-                drawCircle(color = lineColor, radius = 4.dp.toPx(), center = pt)
+            if (coords.size >= 2) {
+                val linePath = Path().apply {
+                    moveTo(coords.first().x, coords.first().y)
+                    coords.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                val areaPath = Path().apply {
+                    addPath(linePath)
+                    lineTo(coords.last().x, size.height)
+                    lineTo(coords.first().x, size.height)
+                    close()
+                }
+                drawPath(areaPath, color = fillColor)
+                drawPath(linePath, color = lineColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
             }
+
+            val showAllDots = coords.size <= 14
+            coords.forEachIndexed { idx, pt ->
+                val isSelected = selectedIdx == idx
+                if (isSelected) {
+                    drawLine(
+                        color = lineColor.copy(alpha = 0.4f),
+                        start = Offset(pt.x, 0f),
+                        end = Offset(pt.x, size.height),
+                        strokeWidth = 1.5.dp.toPx(),
+                    )
+                    drawCircle(color = lineColor, radius = 6.dp.toPx(), center = pt)
+                } else if (showAllDots || idx == 0 || idx == coords.lastIndex) {
+                    drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = pt)
+                }
+            }
+        }
+        // Sample at most 5 evenly spaced X-axis labels so they never crowd
+        val labelIndices = when {
+            points.size <= 5 -> points.indices.toList()
+            else -> listOf(0, points.lastIndex / 3, (points.lastIndex * 2) / 3, points.lastIndex).distinct()
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            points.forEach { pt ->
+            labelIndices.forEach { idx ->
                 Text(
-                    text = pt.date.format(dateFmt),
+                    text = points[idx].date.format(dateFmt),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

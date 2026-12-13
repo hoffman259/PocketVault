@@ -253,6 +253,36 @@ class VaultDatabase(
         }
     }
 
+    fun upsertCategory(category: Category) {
+        val cv = ContentValues().apply {
+            put("id", category.id)
+            put("name", category.name)
+            put("color_hex", category.colorHex)
+            put("is_income", if (category.isIncome) 1 else 0)
+            put("is_transfer", if (category.isTransfer) 1 else 0)
+            put("is_system", if (category.isSystem) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteCategory(
+        categoryId: String,
+        fallbackCategoryId: String = DefaultCategories.UNCATEGORIZED,
+    ) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply { put("category_id", fallbackCategoryId) }
+            db.update("transactions", cv, "category_id = ?", arrayOf(categoryId))
+            db.delete("budgets", "category_id = ?", arrayOf(categoryId))
+            db.delete("category_rules", "category_id = ?", arrayOf(categoryId))
+            db.delete("categories", "id = ?", arrayOf(categoryId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     // --- Transactions ---
     fun getAllTransactions(): List<Transaction> = readableDatabase.rawQuery(
         """

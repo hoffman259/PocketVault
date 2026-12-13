@@ -80,6 +80,21 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun csvParserHandlesCapitalOne360TransactionTypeColumn() {
+        val capOne360Csv = """
+            Account Number,Transaction Description,Transaction Date,Transaction Type,Transaction Amount,Balance
+            1234,WHOLE FOODS MARKET,05/12/25,Debit,84.32,2400.00
+            1234,EMPLOYER PAYROLL,05/15/25,Credit,3450.00,5850.00
+        """.trimIndent()
+
+        val preview = CsvExcelParser.parseCsv(capOne360Csv)
+        assertEquals(2, preview.parsedRows.size)
+        assertEquals(-8_432L, preview.parsedRows[0].amountCents)
+        assertEquals(LocalDate.of(2025, 5, 12), preview.parsedRows[0].postedDate)
+        assertEquals(345_000L, preview.parsedRows[1].amountCents)
+    }
+
+    @Test
     fun xlsxParserExtractsMinimalWorkbook() {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

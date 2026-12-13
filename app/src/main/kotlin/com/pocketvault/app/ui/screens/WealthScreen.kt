@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,8 +51,17 @@ import com.pocketvault.app.ui.components.MoneyFormat
 import com.pocketvault.app.ui.components.NetWorthLineChart
 import com.pocketvault.app.ui.theme.CoralAlert
 import com.pocketvault.app.ui.theme.PositiveGreen
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private enum class WealthChartRange(val label: String, val months: Long?) {
+    THREE_MONTHS("3M", 3L),
+    SIX_MONTHS("6M", 6L),
+    ONE_YEAR("1Y", 12L),
+    ALL("ALL", null),
+}
 
 private val allocationPalette = listOf(
     Color(0xFF0E6B5C),
@@ -158,6 +168,7 @@ fun WealthScreen(
 ) {
     val portfolio = state.portfolio
     var editAccountsMode by remember { mutableStateOf(false) }
+    var selectedWealthRange by remember { mutableStateOf(WealthChartRange.ALL) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val (checkingAndSavingsAccounts, investmentAccounts) = remember(state.accounts, state.settings) {
         partitionAndSortAccounts(state.accounts, state.settings)
@@ -223,6 +234,30 @@ fun WealthScreen(
 
         // Net Worth History Card
         item {
+            val filteredWealthHistory = remember(portfolio.netWorthHistory, selectedWealthRange) {
+                val months = selectedWealthRange.months
+                if (months == null || portfolio.netWorthHistory.size <= 2) {
+                    portfolio.netWorthHistory
+                } else {
+                    val latest = portfolio.netWorthHistory.lastOrNull()?.date ?: LocalDate.now()
+                    val cutoff = latest.minusMonths(months)
+                    val inWindow = portfolio.netWorthHistory.filter { !it.date.isBefore(cutoff) }
+                    if (inWindow.size >= 2) inWindow else portfolio.netWorthHistory
+                }
+            }
+            val periodStart = filteredWealthHistory.firstOrNull()?.netWorthCents
+            val periodEnd = filteredWealthHistory.lastOrNull()?.netWorthCents
+            val periodDelta = if (periodStart != null && periodEnd != null && filteredWealthHistory.size >= 2) {
+                periodEnd - periodStart
+            } else {
+                null
+            }
+            val periodPct = if (periodDelta != null && periodStart != null && periodStart != 0L) {
+                (periodDelta.toDouble() / abs(periodStart).toDouble()) * 100.0
+            } else {
+                null
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -233,7 +268,7 @@ fun WealthScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Net Worth Over Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Wealth Over Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         if (trackingSinceText != null) {
                             Text(
                                 text = trackingSinceText,
@@ -249,6 +284,18 @@ fun WealthScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                    if (periodDelta != null) {
+                        val pctText = periodPct?.let {
+                            val rounded = (it * 10.0).roundToInt() / 10.0
+                            " (${if (rounded >= 0) "+$rounded%" else "$rounded%"})"
+                        }.orEmpty()
+                        Text(
+                            text = "${selectedWealthRange.label} change: ${MoneyFormat.formatSigned(periodDelta, true)}$pctText",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (periodDelta >= 0L) PositiveGreen else CoralAlert,
+                        )
+                    }
                     if (portfolio.totalGainLossCents != 0L) {
                         Text(
                             text = "Unrealized investment gain/loss: ${MoneyFormat.formatSigned(portfolio.totalGainLossCents, true)}",
@@ -257,7 +304,26 @@ fun WealthScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    NetWorthLineChart(points = portfolio.netWorthHistory)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WealthChartRange.entries.forEach { range ->
+                            FilterChip(
+                                selected = selectedWealthRange == range,
+                                onClick = { selectedWealthRange = range },
+                                label = { Text(range.label) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    NetWorthLineChart(points = filteredWealthHistory)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Tap any point on the chart to inspect date & net worth.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

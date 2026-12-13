@@ -25,6 +25,7 @@ data class ColumnMapping(
     val amountColumn: Int? = null,
     val debitColumn: Int? = null,
     val creditColumn: Int? = null,
+    val typeColumn: Int? = null,
     val categoryColumn: Int? = null,
     val invertSign: Boolean = false,
 )
@@ -161,6 +162,9 @@ object CsvExcelParser {
         } else {
             null
         }
+        val typeCol = lower.indexOfFirst {
+            it == "type" || it.contains("transaction type") || it.contains("debit/credit") || it.contains("dr/cr")
+        }.takeIf { it >= 0 }
         val categoryCol = lower.indexOfFirst { it.contains("category") }.takeIf { it >= 0 }
 
         // Detect credit-card exports where purchases are positive numbers (e.g. Amex/Discover)
@@ -182,6 +186,7 @@ object CsvExcelParser {
             amountColumn = amountCol,
             debitColumn = debitCol,
             creditColumn = creditCol,
+            typeColumn = typeCol,
             categoryColumn = categoryCol,
             invertSign = invertSign,
         )
@@ -190,7 +195,14 @@ object CsvExcelParser {
     private fun extractAmountCents(row: List<String>, mapping: ColumnMapping): Long? {
         if (mapping.amountColumn != null) {
             val raw = row.getOrNull(mapping.amountColumn) ?: return null
-            return parseAmountCents(raw)
+            val parsed = parseAmountCents(raw) ?: return null
+            val typeVal = mapping.typeColumn?.let { row.getOrNull(it)?.trim()?.lowercase(Locale.US) }
+            return when {
+                typeVal == null -> parsed
+                typeVal == "debit" || typeVal == "dr" || typeVal == "withdrawal" || typeVal == "charge" -> -kotlin.math.abs(parsed)
+                typeVal == "credit" || typeVal == "cr" || typeVal == "deposit" -> kotlin.math.abs(parsed)
+                else -> parsed
+            }
         }
         val debit = mapping.debitColumn?.let { row.getOrNull(it) }?.let { parseAmountCents(it) }
         val credit = mapping.creditColumn?.let { row.getOrNull(it) }?.let { parseAmountCents(it) }

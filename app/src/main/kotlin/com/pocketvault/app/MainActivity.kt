@@ -1,8 +1,11 @@
 package com.pocketvault.app
 
+import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +63,11 @@ private enum class PocketTab(val label: String, val icon: ImageVector) {
     WEALTH("Wealth", Icons.Default.AccountBalanceWallet),
     VAULT("Vault", Icons.Default.Shield),
 }
+
+private data class NavDestination(
+    val tab: Int,
+    val spendingSubTab: Int = 0,
+)
 
 class MainActivity : FragmentActivity() {
 
@@ -112,15 +121,15 @@ class MainActivity : FragmentActivity() {
         prompt.authenticate(info)
     }
 
-    private fun queryDisplayName(uri: Uri): String {
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+    private fun queryDisplayName(uri: Uri): String = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && cursor.moveToFirst()) {
-                return cursor.getString(idx) ?: "statement.csv"
+                return@runCatching cursor.getString(idx)?.takeIf { it.isNotBlank() }
             }
         }
-        return uri.lastPathSegment?.substringAfterLast('/') ?: "statement.csv"
-    }
+        null
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "statement.csv"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -138,6 +147,40 @@ private fun PocketVaultRoot(
     val ollamaModels by viewModel.ollamaModels.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
     val downloadProgressPct by viewModel.downloadProgressPct.collectAsState()
+    var importAccountTarget by remember { mutableStateOf("acct_default_import") }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // Register ActivityResultLaunchers unconditionally at the root composable so they are
+    // never unmounted/re-registered across lock screen or sub-screen transitions.
+    val openDocsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val uris = buildList {
+                val clip = data?.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { add(it) }
+                    }
+                } else {
+                    data?.data?.let { add(it) }
+                }
+            }
+            if (uris.isNotEmpty()) {
+                val files = uris.map { uri -> uri to resolveFileName(uri) }
+                viewModel.previewImportBatch(files, importAccountTarget)
+            }
+        }
+    }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportEncryptedBackup(uri)
+        }
+    }
 
     if (!state.isUnlocked) {
         VaultLockScreen(
@@ -169,12 +212,27 @@ private fun PocketVaultRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var spendingSubTab by remember { mutableIntStateOf(0) }
+    val navBackStack = remember { mutableStateListOf<NavDestination>() }
     var activeRecurringHistory by remember { mutableStateOf<RecurringHistoryRequest?>(null) }
-    var importAccountTarget by remember { mutableStateOf("acct_default_import") }
-    val snackbarHostState = remember { SnackbarHostState() }
+
+    fun navigateTo(newTab: Int, newSpendingSubTab: Int = spendingSubTab) {
+        val current = NavDestination(selectedTab, spendingSubTab)
+        val target = NavDestination(newTab, newSpendingSubTab)
+        if (current != target) {
+            navBackStack.add(current)
+            if (navBackStack.size > 25) {
+                navBackStack.removeAt(0)
+            }
+            selectedTab = newTab
+            spendingSubTab = newSpendingSubTab
+        }
+    }
 
     val recurringReq = activeRecurringHistory
     if (recurringReq != null) {
+        BackHandler(enabled = true) {
+            activeRecurringHistory = null
+        }
         RecurringHistoryScreen(
             request = recurringReq,
             state = state,
@@ -185,27 +243,32 @@ private fun PocketVaultRoot(
         return
     }
 
+    val canNavigateBack = pendingImport != null ||
+        navBackStack.isNotEmpty() ||
+        selectedTab != 0 ||
+        spendingSubTab != 0
+
+    BackHandler(enabled = canNavigateBack) {
+        when {
+            pendingImport != null -> viewModel.dismissImportPreview()
+            navBackStack.isNotEmpty() -> {
+                val prev = navBackStack.removeAt(navBackStack.lastIndex)
+                selectedTab = prev.tab
+                spendingSubTab = prev.spendingSubTab
+            }
+            selectedTab == PocketTab.SPENDING.ordinal && spendingSubTab != 0 -> {
+                spendingSubTab = 0
+            }
+            else -> {
+                selectedTab = 0
+            }
+        }
+    }
+
     LaunchedEffect(statusMessage) {
         val msg = statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearStatusMessage()
-    }
-
-    val openDocsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments(),
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            val files = uris.map { uri -> uri to resolveFileName(uri) }
-            viewModel.previewImportBatch(files, importAccountTarget)
-        }
-    }
-
-    val createBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
-        if (uri != null) {
-            viewModel.exportEncryptedBackup(uri)
-        }
     }
 
     Scaffold(
@@ -220,7 +283,7 @@ private fun PocketVaultRoot(
                 PocketTab.entries.forEachIndexed { idx, tab ->
                     NavigationBarItem(
                         selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
+                        onClick = { navigateTo(idx) },
                         icon = {
                             if (tab == PocketTab.SPENDING && state.increasingAlerts.isNotEmpty()) {
                                 BadgedBox(
@@ -247,14 +310,12 @@ private fun PocketVaultRoot(
                 PocketTab.OVERVIEW -> OverviewScreen(
                     state = state,
                     onNavigateToAlerts = {
-                        spendingSubTab = 2
-                        selectedTab = PocketTab.SPENDING.ordinal
+                        navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 2)
                     },
                     onNavigateToSpending = {
-                        spendingSubTab = 0
-                        selectedTab = PocketTab.SPENDING.ordinal
+                        navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 0)
                     },
-                    onNavigateToVaultHub = { selectedTab = PocketTab.VAULT.ordinal },
+                    onNavigateToVaultHub = { navigateTo(PocketTab.VAULT.ordinal) },
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onLoadSampleData = { viewModel.loadSampleData() },
                     onOpenRecurringHistory = { activeRecurringHistory = it },
@@ -262,7 +323,7 @@ private fun PocketVaultRoot(
                 PocketTab.SPENDING -> SpendingScreen(
                     state = state,
                     selectedSubTab = spendingSubTab,
-                    onSelectSubTab = { spendingSubTab = it },
+                    onSelectSubTab = { navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = it) },
                     onSelectTimeframe = { viewModel.selectTimeframe(it) },
                     onRecategorize = { tx, catId, createRule, pattern ->
                         viewModel.recategorizeTransaction(tx, catId, createRule, pattern)
@@ -276,6 +337,8 @@ private fun PocketVaultRoot(
                     onDismissAllAlerts = { viewModel.dismissAllAlerts() },
                     onRestoreDismissedAlerts = { viewModel.restoreDismissedAlerts() },
                     onOpenRecurringHistory = { activeRecurringHistory = it },
+                    onSaveCategory = { id, name, colorHex -> viewModel.saveCategory(id, name, colorHex) },
+                    onDeleteCategory = { id, name -> viewModel.deleteCategory(id, name) },
                 )
                 PocketTab.WEALTH -> WealthScreen(
                     state = state,
@@ -297,16 +360,23 @@ private fun PocketVaultRoot(
                     },
                     onPickImportFiles = { acctId ->
                         importAccountTarget = acctId
-                        openDocsLauncher.launch(
-                            arrayOf(
-                                "text/csv",
-                                "text/comma-separated-values",
-                                "application/pdf",
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "application/octet-stream",
-                                "*/*",
-                            ),
-                        )
+                        val primaryIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                        }
+                        runCatching {
+                            openDocsLauncher.launch(primaryIntent)
+                        }.onFailure {
+                            val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            }
+                            runCatching {
+                                openDocsLauncher.launch(Intent.createChooser(fallbackIntent, "Choose CSV, Excel, or PDF files"))
+                            }
+                        }
                     },
                     onReparsePdfWithOllama = { acctId -> viewModel.reparsePendingPdfWithOllama(acctId) },
                     onCommitImport = { acctId, invert -> viewModel.commitPendingImport(acctId, invert) },

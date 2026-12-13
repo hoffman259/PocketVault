@@ -284,6 +284,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteCustomRule(ruleId) }
     }
 
+    fun saveCategory(id: String?, name: String, colorHex: Long) {
+        viewModelScope.launch {
+            repository.saveCategory(id, name, colorHex)
+            _statusMessage.value = if (id == null) "Category '${name.trim()}' added." else "Category '${name.trim()}' updated."
+        }
+    }
+
+    fun deleteCategory(categoryId: String, categoryName: String) {
+        viewModelScope.launch {
+            repository.deleteCategory(categoryId)
+            _statusMessage.value = "Category '$categoryName' deleted (transactions moved to Uncategorized)."
+        }
+    }
+
     fun dismissAlert(alertId: String) {
         viewModelScope.launch {
             repository.dismissAlert(alertId)
