@@ -371,11 +371,37 @@ fun CashFlowBarChart(
     modifier: Modifier = Modifier,
 ) {
     if (months.isEmpty()) return
-    val maxVal = months.maxOf { maxOf(it.incomeCents, it.expenseCents) }.coerceAtLeast(1L).toFloat()
+    val rawMaxCents = months.maxOf { maxOf(it.incomeCents, it.expenseCents) }.coerceAtLeast(1L)
+    val stepCents = 200_000L // $2,000 increments
+    val axisMaxCents = (((rawMaxCents + stepCents - 1L) / stepCents) * stepCents).coerceAtLeast(stepCents)
+    val maxVal = axisMaxCents.toFloat()
+    val gridSteps = (axisMaxCents / stepCents).toInt().coerceAtLeast(1)
+    // Show a label every $2K when <= 10 intervals (up to $20K), or every $4K if a huge month exceeds $20K
+    val labelEveryNSteps = if (gridSteps <= 10) 1 else 2
+    val labelTicks = remember(axisMaxCents, labelEveryNSteps) {
+        buildList {
+            var v = axisMaxCents
+            while (v >= 0L) {
+                add(v)
+                v -= stepCents * labelEveryNSteps
+            }
+            if (lastOrNull() != 0L) add(0L)
+        }
+    }
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val monthFmt = if (months.size > 7) {
         DateTimeFormatter.ofPattern("MMMMM") // Compact single-letter month for 12-month view (J, F, M...)
     } else {
         DateTimeFormatter.ofPattern("MMM")
+    }
+
+    fun formatCashFlowAxis(cents: Long): String {
+        val dollars = cents / 100L
+        return when {
+            dollars == 0L -> "$0"
+            dollars % 1_000L == 0L -> "$${dollars / 1_000L}K"
+            else -> MoneyFormat.format(cents, wholeDollars = true)
+        }
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -387,38 +413,82 @@ fun CashFlowBarChart(
             LegendDot("Income", PositiveGreen)
             LegendDot("Spending", CoralAlert)
         }
-        Canvas(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(140.dp)
-                .padding(horizontal = 4.dp),
+                .height(185.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val groupWidth = size.width / months.size
-            val barWidth = (groupWidth * 0.32f).coerceAtMost(18.dp.toPx())
-            val gap = (if (months.size > 7) 2.dp else 4.dp).toPx()
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(40.dp)
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                labelTicks.forEach { tick ->
+                    Text(
+                        text = formatCashFlowAxis(tick),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(vertical = 6.dp),
+            ) {
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                // Draw horizontal dashed reference lines at every $2,000
+                for (step in 0..gridSteps) {
+                    val frac = step.toFloat() / gridSteps.toFloat()
+                    val gy = size.height * (1f - frac)
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, gy),
+                        end = Offset(size.width, gy),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = if (step == 0) null else dashEffect,
+                    )
+                }
 
-            months.forEachIndexed { idx, m ->
-                val centerX = idx * groupWidth + groupWidth / 2f
-                val incH = (m.incomeCents / maxVal) * (size.height - 8f)
-                val expH = (m.expenseCents / maxVal) * (size.height - 8f)
+                val groupWidth = size.width / months.size
+                val barWidth = (groupWidth * 0.32f).coerceAtMost(18.dp.toPx())
+                val gap = (if (months.size > 7) 2.dp else 4.dp).toPx()
 
-                drawRoundRect(
-                    color = PositiveGreen,
-                    topLeft = Offset(centerX - barWidth - gap / 2f, size.height - incH),
-                    size = Size(barWidth, incH),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                )
-                drawRoundRect(
-                    color = CoralAlert.copy(alpha = 0.85f),
-                    topLeft = Offset(centerX + gap / 2f, size.height - expH),
-                    size = Size(barWidth, expH),
-                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                )
+                months.forEachIndexed { idx, m ->
+                    val centerX = idx * groupWidth + groupWidth / 2f
+                    val incH = ((m.incomeCents / maxVal) * size.height).coerceIn(0f, size.height)
+                    val expH = ((m.expenseCents / maxVal) * size.height).coerceIn(0f, size.height)
+
+                    if (incH > 0f) {
+                        drawRoundRect(
+                            color = PositiveGreen,
+                            topLeft = Offset(centerX - barWidth - gap / 2f, size.height - incH),
+                            size = Size(barWidth, incH),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        )
+                    }
+                    if (expH > 0f) {
+                        drawRoundRect(
+                            color = CoralAlert.copy(alpha = 0.85f),
+                            topLeft = Offset(centerX + gap / 2f, size.height - expH),
+                            size = Size(barWidth, expH),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 46.dp),
             horizontalArrangement = Arrangement.SpaceAround,
         ) {
             months.forEach { m ->
