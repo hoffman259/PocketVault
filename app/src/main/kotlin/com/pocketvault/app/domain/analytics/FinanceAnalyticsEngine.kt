@@ -185,11 +185,14 @@ object FinanceAnalyticsEngine {
             .sortedByDescending { it.totalCents }
 
         val topMerchants = expenses
-            .groupBy { it.merchant }
-            .map { (merchant, txs) ->
+            .groupBy { recurringMerchantKey(it).ifEmpty { it.merchant.lowercase() } }
+            .map { (_, txs) ->
                 val primaryCat = txs.groupingBy { it.categoryId }.eachCount().maxByOrNull { it.value }?.key
+                val cleanDisplay = TransactionFingerprint.cleanMerchant(
+                    txs.maxByOrNull { it.postedDate }?.merchant ?: txs.first().merchant,
+                )
                 MerchantSpendSummary(
-                    merchant = merchant,
+                    merchant = cleanDisplay,
                     categoryName = catMap[primaryCat]?.name ?: "Uncategorized",
                     totalCents = txs.sumOf { abs(it.amountCents) },
                     transactionCount = txs.size,
@@ -413,12 +416,12 @@ object FinanceAnalyticsEngine {
             val isDup = kept.any { (prev, prevKey) ->
                 if (prev.amountCents != tx.amountCents) return@any false
                 val daysApart = abs(java.time.temporal.ChronoUnit.DAYS.between(prev.postedDate, tx.postedDate))
-                if (daysApart > 3L) return@any false
+                if (daysApart > 4L) return@any false
                 val merchantMatches = txKey.isNotEmpty() && prevKey.isNotEmpty() && keysRepresentSameMerchant(prevKey, txKey)
                 if (!merchantMatches) return@any false
                 val sameAccount = prev.accountId == tx.accountId
-                val simpleFinVsFileImport = prev.externalId != null && tx.externalId == null && tx.importBatchId != null
-                sameAccount || simpleFinVsFileImport
+                val involvesFileImport = prev.importBatchId != null || tx.importBatchId != null
+                sameAccount || involvesFileImport
             }
             if (isDup) {
                 duplicateIds += tx.id
@@ -583,7 +586,7 @@ object FinanceAnalyticsEngine {
                 }
                 val item = RecurringCharge(
                     id = "rec_${detectedCadence.name.lowercase()}_$key",
-                    merchant = latest.merchant,
+                    merchant = TransactionFingerprint.cleanMerchant(latest.merchant),
                     categoryName = catName,
                     accountLabel = acctLabel,
                     cadence = detectedCadence,

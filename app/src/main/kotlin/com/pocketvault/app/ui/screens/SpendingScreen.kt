@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -369,6 +370,11 @@ private fun RecurringChargeCard(
     }
 }
 
+private enum class TransactionSort(val label: String) {
+    DATE("Date"),
+    LARGEST("Largest"),
+}
+
 @Composable
 private fun SpendingBreakdownContent(
     state: VaultState,
@@ -379,6 +385,7 @@ private fun SpendingBreakdownContent(
 ) {
     var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var sortOrder by remember { mutableStateOf(TransactionSort.DATE) }
     var editingTx by remember { mutableStateOf<Transaction?>(null) }
     var showManageCategories by remember { mutableStateOf(false) }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
@@ -387,9 +394,9 @@ private fun SpendingBreakdownContent(
         state.transactions.count { it.categoryId == DefaultCategories.UNCATEGORIZED }
     }
 
-    val filteredTransactions = remember(state.transactions, selectedCategoryFilter, searchQuery) {
+    val filteredTransactions = remember(state.transactions, selectedCategoryFilter, searchQuery, sortOrder) {
         val q = searchQuery.trim()
-        state.transactions
+        val matched = state.transactions
             .filter { tx ->
                 val matchesCat = selectedCategoryFilter == null || tx.categoryId == selectedCategoryFilter
                 val matchesQuery = q.isEmpty() ||
@@ -398,7 +405,14 @@ private fun SpendingBreakdownContent(
                     (acctMap[tx.accountId]?.shortAccountLabel?.contains(q, ignoreCase = true) == true)
                 matchesCat && matchesQuery
             }
-            .take(200)
+        val sorted = when (sortOrder) {
+            TransactionSort.DATE -> matched.sortedByDescending { it.postedDate }
+            TransactionSort.LARGEST -> matched.sortedWith(
+                compareByDescending<Transaction> { kotlin.math.abs(it.amountCents) }
+                    .thenByDescending { it.postedDate },
+            )
+        }
+        sorted.take(200)
     }
 
     LazyColumn(
@@ -596,7 +610,11 @@ private fun SpendingBreakdownContent(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     FilterChip(
                         selected = selectedCategoryFilter == null,
                         onClick = { selectedCategoryFilter = null },
@@ -612,6 +630,25 @@ private fun SpendingBreakdownContent(
                             }
                         },
                         label = { Text("Uncategorized ($uncategorizedCount)") },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    FilterChip(
+                        selected = sortOrder == TransactionSort.LARGEST,
+                        onClick = {
+                            sortOrder = if (sortOrder == TransactionSort.DATE) {
+                                TransactionSort.LARGEST
+                            } else {
+                                TransactionSort.DATE
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.SwapVert,
+                                contentDescription = "Sort transactions",
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = { Text("Sort: ${sortOrder.label}") },
                     )
                 }
             }

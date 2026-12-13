@@ -352,6 +352,25 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun withdrawalFromPrefixUnifiesHarpsMillAndCfcu() {
+        assertEquals("harpsmill", TransactionFingerprint.canonicalMerchantKey("Harps Mill"))
+        assertEquals("harpsmill", TransactionFingerprint.canonicalMerchantKey("Withdrawal from Harps Mill"))
+        assertEquals("harpsmill", TransactionFingerprint.canonicalMerchantKey("ACH Withdrawal from Harps Mill"))
+        assertEquals("cfcu", TransactionFingerprint.canonicalMerchantKey("CFCU"))
+        assertEquals("cfcu", TransactionFingerprint.canonicalMerchantKey("Withdrawal from CFCU"))
+        assertEquals("cfcu", TransactionFingerprint.canonicalMerchantKey("Electronic Withdrawal from CFCU"))
+
+        val txs = listOf(
+            Transaction("h1", "ext_h1", "fh1", "chk1", LocalDate.of(2026, 11, 2), -120_000L, "Harps Mill", "HARPS MILL", DefaultCategories.PERSONAL),
+            Transaction("h2", null, "fh2", "chk1", LocalDate.of(2026, 10, 30), -120_000L, "Withdrawal From Harps Mill", "Withdrawal from HARPS MILL", DefaultCategories.PERSONAL, importBatchId = "b1"),
+            Transaction("c1", "ext_c1", "fc1", "chk1", LocalDate.of(2026, 11, 15), -45_000L, "CFCU", "CFCU", DefaultCategories.PERSONAL),
+            Transaction("c2", null, "fc2", "chk1", LocalDate.of(2026, 11, 14), -45_000L, "Electronic Withdrawal from CFCU", "Electronic Withdrawal from CFCU", DefaultCategories.PERSONAL, importBatchId = "b1"),
+        )
+        val dups = FinanceAnalyticsEngine.findDuplicateTransactionIds(txs)
+        assertEquals(setOf("h2", "c2"), dups)
+    }
+
+    @Test
     fun accountTypeInferenceHandlesSavor529And401k() {
         assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
         assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))

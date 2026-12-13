@@ -10,7 +10,7 @@ object TransactionFingerprint {
     private val trailingIdRegex = Regex("(#\\d+|\\*{2,}\\d+|\\b\\d{4,}\\b)")
     private val domainSuffixRegex = Regex("\\.(com|net|org|io|co|us|tv|app)\\b", RegexOption.IGNORE_CASE)
     private val prefixNoiseRegex = Regex(
-        "^(POS\\s+DEBIT|DEBIT\\s+CARD\\s+PURCHASE|DEBIT\\s+CARD|CHECKCARD|ACH\\s+DEBIT|ACH\\s+CREDIT|ACH\\s+WITHDRAWAL|ACH\\s+DEPOSIT|ACH\\s+PAYMENT|EXTERNAL\\s+WITHDRAWAL|ELECTRONIC\\s+WITHDRAWAL|WITHDRAWAL\\s+FROM|WITHDRAWAL|RECURRING\\s+PAYMENT|RECURRING\\s+DEBIT|ONLINE\\s+PAYMENT|PURCHASE\\s+AUTHORIZED\\s+ON\\s+\\d{2}/\\d{2}|SQ\\s*\\*|TST\\*\\s*|PAYPAL\\s*\\*|GOOGLE\\s*\\*|APL\\*\\s*|SP\\s+)\\s*",
+        "^(POS\\s+DEBIT|DEBIT\\s+CARD\\s+PURCHASE|DEBIT\\s+CARD|CHECKCARD|ACH\\s+DEBIT|ACH\\s+CREDIT|(?:ACH\\s+|ELECTRONIC\\s+|EXTERNAL\\s+|DEBIT\\s+)?WITHDRAWAL(?:\\s+FROM|\\s+TO)?|(?:ACH\\s+|ELECTRONIC\\s+)?DEPOSIT(?:\\s+FROM)?|ACH\\s+PAYMENT|RECURRING\\s+PAYMENT|RECURRING\\s+DEBIT|ONLINE\\s+PAYMENT|PURCHASE\\s+AUTHORIZED\\s+ON\\s+\\d{2}/\\d{2}|SQ\\s*\\*|TST\\*\\s*|PAYPAL\\s*\\*|GOOGLE\\s*\\*|APL\\*\\s*|SP\\s+)\\s*",
         RegexOption.IGNORE_CASE,
     )
 
