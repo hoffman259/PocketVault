@@ -139,6 +139,12 @@ data class ProjectedAdpBreakdown(
         get() = grossCents + employerMatchCents
 }
 
+data class EmployerMatchEstimate(
+    val totalMatchCents: Long,
+    val isProjectedFromPartialHistory: Boolean = false,
+    val note: String? = null,
+)
+
 enum class BudgetStatus {
     ON_TRACK,
     WARNING,
@@ -864,14 +870,23 @@ object FinanceAnalyticsEngine {
         val matchKeywords = listOf(
             "match",
             "employer",
+            "emplr",
             "company contrib",
             "co contrib",
+            "co match",
+            "comp match",
+            "corp match",
             "safe harbor",
+            "sh match",
+            "qaca",
             "profit sharing",
-            "er contrib",
-            "er match",
+            "non-elective",
+            "nonelective",
+            "discretionary",
             "firm contrib",
+            "firm match",
         )
+        val erWordRegex = Regex("\\ber\\s+(?:match|contrib|basic|safe|401)|\\b401\\(?k\\)?\\s+er\\b")
         val employee401kKeywords = listOf(
             "employee",
             "deferral",
@@ -926,7 +941,7 @@ object FinanceAnalyticsEngine {
                 !text.contains("withdrawal") && !text.contains("distribution") && !text.contains("loan")
 
             if (inRetirementAcct || explicit401kOutside) {
-                val hasMatchKw = matchKeywords.any { kw -> text.contains(kw) }
+                val hasMatchKw = matchKeywords.any { kw -> text.contains(kw) } || erWordRegex.containsMatchIn(text)
                 val hasEmpKw = employee401kKeywords.any { kw -> text.contains(kw) }
                 val isHardNoise = listOf("dividend", "interest", "fee", "rebalance", "exchange", "gain", "loss", "distribution", "withdrawal", "loan", "reinvest")
                     .any { kw -> text.contains(kw) }
@@ -1034,6 +1049,56 @@ object FinanceAnalyticsEngine {
             postStubDepositCount = postStubDeposits.size,
             postStubEstimatedGrossCents = addedGross,
         )
+    }
+
+    /**
+     * Resolves full YTD Employer Match. Uses ADP paystub (scaled for post-stub deposits) when available;
+     * if only partial 401(k) transaction history (e.g. 90-day SimpleFIN window) is present, scales
+     * using the observed match-to-401(k) ratio or pay-period coverage so YTD match isn't understated.
+     */
+    fun resolveEffectiveEmployerMatch(
+        summary: TotalCompensationSummary,
+        projectedAdp: ProjectedAdpBreakdown?,
+        effective401kCents: Long,
+    ): EmployerMatchEstimate {
+        val adpMatch = projectedAdp?.employerMatchCents ?: 0L
+        if (adpMatch > 0L) {
+            return EmployerMatchEstimate(totalMatchCents = maxOf(adpMatch, summary.employerMatchCents))
+        }
+        if (summary.employerMatchCents <= 0L) {
+            return EmployerMatchEstimate(totalMatchCents = 0L)
+        }
+        // If full-year 401(k) deferrals (from ADP/W-2) exceed the partial window of 401(k) transactions,
+        // scale Employer Match proportionally using the exact observed match/employee ratio.
+        if (summary.employee401kCents > 0L && effective401kCents > (summary.employee401kCents * 1.15).toLong()) {
+            val matchRatio = (summary.employerMatchCents.toDouble() / summary.employee401kCents.toDouble()).coerceIn(0.0, 2.0)
+            val projected = (effective401kCents * matchRatio).toLong()
+            if (projected > summary.employerMatchCents) {
+                return EmployerMatchEstimate(
+                    totalMatchCents = projected,
+                    isProjectedFromPartialHistory = true,
+                    note = "Projected full YTD from ${summary.employerMatchItems.size} tracked match entries (${(matchRatio * 100.0).roundToInt()}% of 401(k) deferrals).",
+                )
+            }
+        }
+        // Fallback: if match transactions only start well into the year (e.g. 90-day SimpleFIN cap)
+        // while full-year payroll deposits exist, scale by payroll count ratio.
+        val earliestMatchDate = summary.employerMatchItems.minOfOrNull { it.postedDate }
+        val marchCutoff = LocalDate.of(summary.year, 3, 15)
+        if (earliestMatchDate != null && earliestMatchDate.isAfter(marchCutoff)) {
+            val payrolls = summary.cashIncomeItems.filter { it.amountCents >= 20_000L }
+            val coveredPayrolls = payrolls.count { !it.postedDate.isBefore(earliestMatchDate.minusDays(5)) }
+            if (coveredPayrolls in 1 until payrolls.size) {
+                val scale = (payrolls.size.toDouble() / coveredPayrolls.toDouble()).coerceIn(1.0, 6.0)
+                val projected = (summary.employerMatchCents * scale).toLong()
+                return EmployerMatchEstimate(
+                    totalMatchCents = projected,
+                    isProjectedFromPartialHistory = true,
+                    note = "Projected full YTD from ${summary.employerMatchItems.size} tracked match entries across $coveredPayrolls of ${payrolls.size} pay periods.",
+                )
+            }
+        }
+        return EmployerMatchEstimate(totalMatchCents = summary.employerMatchCents)
     }
 
     fun computeBudgetProgress(

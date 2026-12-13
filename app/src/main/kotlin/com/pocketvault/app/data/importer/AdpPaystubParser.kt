@@ -99,6 +99,7 @@ object AdpPaystubParser {
         var explicitRetirementYtd = 0L
         var summedRetirementYtd = 0L
         var employerMatchYtd = 0L
+        val seenMatchLabels = mutableSetOf<String>()
         var netPayYtd = 0L
 
         val taxKeywords = listOf(
@@ -139,15 +140,24 @@ object AdpPaystubParser {
         )
         val matchKeywords = listOf(
             "adp rs employer match",
+            "adp rs match",
             "employer match",
             "company match",
+            "comp match",
+            "corp match",
             "401k match",
             "401(k) match",
-            "er match",
             "co match",
             "safe harbor match",
+            "sh match",
+            "qaca",
             "match contrib",
+            "employer contrib",
+            "company contrib",
+            "co contrib",
+            "profit sharing",
         )
+        val erWordRegex = Regex("\\ber\\s+(?:match|contrib|401)|\\b401\\(?k\\)?\\s+er\\b")
         val retirementKeywords = listOf(
             "401(k)",
             "401k",
@@ -179,8 +189,13 @@ object AdpPaystubParser {
             val ytdAmt = kotlin.math.abs(amounts.last())
 
             when {
-                matchKeywords.any { lower.contains(it) } -> {
-                    employerMatchYtd = maxOf(employerMatchYtd, ytdAmt)
+                matchKeywords.any { lower.contains(it) } || erWordRegex.containsMatchIn(lower) -> {
+                    val labelKey = lower.replace(amountRegex, "").replace(Regex("\\s+"), " ").trim()
+                    if (seenMatchLabels.add(labelKey)) {
+                        employerMatchYtd += ytdAmt
+                    } else {
+                        employerMatchYtd = maxOf(employerMatchYtd, ytdAmt)
+                    }
                 }
                 lower.startsWith("gross pay") || lower.startsWith("total gross") || lower.startsWith("gross earnings") || Regex("^gross\\b").containsMatchIn(lower) -> {
                     grossYtd = maxOf(grossYtd, ytdAmt)

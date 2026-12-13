@@ -136,7 +136,14 @@ fun TotalCompContent(
         projectedAdp != null && projectedAdp.retirementCents > 0L -> projectedAdp.retirementCents
         else -> summary.employee401kCents
     }
-    val effectiveMatchCents = projectedAdp?.employerMatchCents?.takeIf { it > 0L } ?: summary.employerMatchCents
+    val matchEstimate = remember(summary, projectedAdp, effective401kCents) {
+        FinanceAnalyticsEngine.resolveEffectiveEmployerMatch(
+            summary = summary,
+            projectedAdp = projectedAdp,
+            effective401kCents = effective401kCents,
+        )
+    }
+    val effectiveMatchCents = matchEstimate.totalMatchCents
     val effectiveGrossOrCashCents = when {
         hasTaxForms -> taxFormsGrossCents
         projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents
@@ -616,24 +623,42 @@ fun TotalCompContent(
 
         // Employer Match Contributions List
         item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Employer Match (${summary.employerMatchItems.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = MoneyFormat.format(effectiveMatchCents),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = PositiveGreen,
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Employer Match (${summary.employerMatchItems.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (state.isSimpleFinConnected) {
+                        TextButton(
+                            onClick = { onSearch401kHistory(selectedYear) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Search History", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Text(
+                        text = MoneyFormat.format(effectiveMatchCents),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PositiveGreen,
+                    )
+                }
+                if (matchEstimate.isProjectedFromPartialHistory && !matchEstimate.note.isNullOrBlank()) {
+                    Text(
+                        text = matchEstimate.note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         if (summary.employerMatchItems.isEmpty()) {

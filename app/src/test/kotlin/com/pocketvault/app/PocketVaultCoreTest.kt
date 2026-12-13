@@ -666,4 +666,30 @@ class PocketVaultCoreTest {
         val comp = FinanceAnalyticsEngine.computeTotalCompensation(txs, accts, DefaultCategories.all, 2026)
         assertEquals(500_000L, comp.cashIncomeCents)
     }
+
+    @Test
+    fun partialEmployerMatchScalesToFullYtdUsingObservedMatchRatio() {
+        val accounts = listOf(
+            Account("ret1", null, "401k Plan", "ADP", AccountType.RETIREMENT, 10_000_000L),
+        )
+        // Only 3 months of SimpleFIN 401k transactions: $4,000 employee + $2,000 employer match (50% match)
+        val txs = listOf(
+            Transaction("e1", null, "fe1", "ret1", LocalDate.of(2026, 10, 1), 200_000L, "Pre-Tax 401k", "PRE-TAX 401K", DefaultCategories.INVESTMENTS),
+            Transaction("m1", null, "fm1", "ret1", LocalDate.of(2026, 10, 1), 100_000L, "EMPLR CONTRIB", "QACA SH MATCH", DefaultCategories.INVESTMENTS),
+            Transaction("e2", null, "fe2", "ret1", LocalDate.of(2026, 11, 1), 200_000L, "Pre-Tax 401k", "PRE-TAX 401K", DefaultCategories.INVESTMENTS),
+            Transaction("m2", null, "fm2", "ret1", LocalDate.of(2026, 11, 1), 100_000L, "CO MATCH", "CO MATCH", DefaultCategories.INVESTMENTS),
+        )
+        val summary = FinanceAnalyticsEngine.computeTotalCompensation(txs, accounts, DefaultCategories.all, 2026)
+        assertEquals(400_000L, summary.employee401kCents)
+        assertEquals(200_000L, summary.employerMatchCents)
+
+        // Full-year YTD 401(k) from ADP paystub / W-2 is $16,000 (4x the 3-month window)
+        val estimate = FinanceAnalyticsEngine.resolveEffectiveEmployerMatch(
+            summary = summary,
+            projectedAdp = null,
+            effective401kCents = 1_600_000L,
+        )
+        assertTrue(estimate.isProjectedFromPartialHistory)
+        assertEquals(800_000L, estimate.totalMatchCents) // 50% of $16,000 = $8,000
+    }
 }
