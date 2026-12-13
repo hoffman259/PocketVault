@@ -1188,15 +1188,16 @@ object FinanceAnalyticsEngine {
             return tree.floorEntry(date)?.value ?: tree.firstEntry()?.value
         }
 
-        // Determine earliest date to chart: earliest transaction date (minus 1 day) or earliest snapshot,
-        // or if we have market prices for investments and no older transactions, up to 18 months of market history.
+        // Determine earliest date to chart: start no earlier than Jan 1, 2025 so 2024 data is excluded.
+        val minChartDate = LocalDate.of(2025, 1, 1)
         val earliestTxDate = earlierCashTxs.minOfOrNull { it.postedDate }?.minusDays(1)
         val earliestMarketBackfill = if (earliestTxDate == null && investmentAccountIds.isNotEmpty() && benchmarkTree != null && benchmarkTree.isNotEmpty()) {
             maxOf(benchmarkTree.firstKey(), referenceDate.minusMonths(18))
         } else {
             null
         }
-        val startDate = listOfNotNull(anchorDate, earliestTxDate, earliestMarketBackfill).minOrNull() ?: anchorDate
+        val rawStartDate = listOfNotNull(anchorDate, earliestTxDate, earliestMarketBackfill).minOrNull() ?: anchorDate
+        val startDate = if (anchorDate.isBefore(minChartDate)) anchorDate else maxOf(rawStartDate, minChartDate)
 
         // 4. Reconstruct daily Non-Investment (Cash & Debt) balance walking backward from anchorDate
         val nonInvAnchorTotal = accounts
@@ -1391,6 +1392,7 @@ object FinanceAnalyticsEngine {
         }
 
         val history = historyByDate.entries
+            .filter { !it.key.isBefore(minChartDate) }
             .sortedBy { it.key }
             .map { NetWorthPoint(it.key, it.value) }
 

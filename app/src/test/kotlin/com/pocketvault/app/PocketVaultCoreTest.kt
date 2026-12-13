@@ -574,6 +574,7 @@ class PocketVaultCoreTest {
             ),
         )
         val txs = listOf(
+            Transaction("t0", null, "fp0", "chk", LocalDate.of(2024, 6, 15), 400_000L, "Old 2024 Payroll", "PAYROLL", DefaultCategories.INCOME),
             Transaction("t1", null, "fp1", "chk", startDate, 500_000L, "Employer Payroll", "PAYROLL", DefaultCategories.INCOME),
             Transaction("t2", null, "fp2", "chk", peakDate, -1_000_000L, "Schwab Transfer", "ACH SCHWAB BROKERAGE", DefaultCategories.TRANSFERS, isTransfer = true),
         )
@@ -614,6 +615,8 @@ class PocketVaultCoreTest {
         )
 
         assertEquals(43_000_000L, summary.netWorthCents) // $430K today
+        // 2024 transactions must not extend the chart before Jan 1, 2025
+        assertFalse(summary.netWorthHistory.first().date.isBefore(LocalDate.of(2025, 1, 1)))
         val peakPt = summary.netWorthHistory.first { it.date == peakDate }
         val endPt = summary.netWorthHistory.last()
         assertEquals(today, endPt.date)

@@ -877,12 +877,11 @@ class VaultRepository(private val appContext: Context) {
             val transactions = database.getAllTransactions()
             val today = LocalDate.now()
             val earliestTx = transactions.minOfOrNull { it.postedDate }
-            val defaultStart = today.minusMonths(24)
-            val earliestFloor = today.minusYears(5)
-            val startDate = listOfNotNull(earliestTx?.minusDays(7), defaultStart)
+            val chartFloor = LocalDate.of(2025, 1, 1)
+            val startDate = listOfNotNull(earliestTx?.minusDays(7), chartFloor)
                 .minOrNull()
-                ?.coerceAtLeast(earliestFloor)
-                ?: defaultStart
+                ?.coerceAtLeast(chartFloor.minusDays(7))
+                ?: chartFloor
 
             val symbols = holdings
                 .filterNot { MarketHistoryClient.isCashOrMoneyMarket(it.symbol, it.name, it.assetClass) }
