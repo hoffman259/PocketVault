@@ -1002,13 +1002,57 @@ object FinanceAnalyticsEngine {
     fun projectAdpBreakdownWithPostStubDeposits(
         adpStub: com.pocketvault.app.data.importer.AdpPaystubSummary,
         cashIncomeItems: List<Transaction>,
+        includePostStubProjection: Boolean = true,
     ): ProjectedAdpBreakdown {
         val stubDate = runCatching { LocalDate.parse(adpStub.payDateIso) }.getOrNull()
-        val postStubDeposits = if (stubDate != null && adpStub.grossYtdCents > 0L) {
+        val payrollKeywords = listOf(
+            "payroll",
+            "direct dep",
+            "dir dep",
+            "salary",
+            "adp",
+            "gusto",
+            "workday",
+            "paycheck",
+            "bonus",
+            "wages",
+            "employer",
+            "pay ",
+        )
+        val nonPayrollNoise = listOf(
+            "interest",
+            "dividend",
+            "refund",
+            "return",
+            "rebate",
+            "cashback",
+            "cash back",
+            "zelle",
+            "venmo",
+            "paypal",
+            "reimb",
+            "tax ref",
+            "irs treas",
+        )
+        // Identify recurring payroll merchant keys from the year's deposits (>= 2 deposits >= $500)
+        val recurringPayrollKeys = cashIncomeItems
+            .filter { it.postedDate.year == adpStub.year && it.amountCents >= 50_000L }
+            .groupBy { recurringMerchantKey(it) }
+            .filter { (key, list) -> key.isNotEmpty() && list.size >= 2 }
+            .keys
+
+        // Use a 4-day grace buffer after stubDate so the paycheck already inside the paystub's YTD
+        // (even if the bank posts it 1-3 days late) is never double-counted.
+        val cutoffDate = stubDate?.plusDays(4)
+        val postStubDeposits = if (includePostStubProjection && cutoffDate != null && adpStub.grossYtdCents > 0L) {
             cashIncomeItems.filter { tx ->
-                tx.postedDate.year == adpStub.year &&
-                    tx.postedDate.isAfter(stubDate) &&
-                    tx.amountCents >= 20_000L
+                if (tx.postedDate.year != adpStub.year) return@filter false
+                if (!tx.postedDate.isAfter(cutoffDate)) return@filter false
+                if (tx.amountCents < 50_000L) return@filter false
+                val text = "${tx.merchant} ${tx.rawDescription}".lowercase()
+                if (nonPayrollNoise.any { kw -> text.contains(kw) }) return@filter false
+                val mKey = recurringMerchantKey(tx)
+                mKey in recurringPayrollKeys || payrollKeywords.any { kw -> text.contains(kw) }
             }
         } else {
             emptyList()

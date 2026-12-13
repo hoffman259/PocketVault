@@ -87,6 +87,7 @@ fun TotalCompContent(
     var showAllFinishProsItems by remember { mutableStateOf(false) }
     var showEditAdpDialog by remember { mutableStateOf(false) }
     var showEditFinishProsDialog by remember { mutableStateOf(false) }
+    var projectPostStubDeposits by remember { mutableStateOf(true) }
     var transferCandidate by remember { mutableStateOf<Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
@@ -122,9 +123,13 @@ fun TotalCompContent(
     val taxForms401kCents = yearTaxForms.sumOf { it.retirement401kCents }
     val taxFormsBenefitsCents = yearTaxForms.sumOf { it.benefitsHsaCents }
 
-    val projectedAdp = remember(adpStub, summary.cashIncomeItems) {
+    val projectedAdp = remember(adpStub, summary.cashIncomeItems, projectPostStubDeposits) {
         adpStub?.let { stub ->
-            FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(stub, summary.cashIncomeItems)
+            FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(
+                adpStub = stub,
+                cashIncomeItems = summary.cashIncomeItems,
+                includePostStubProjection = projectPostStubDeposits,
+            )
         }
     }
     val yearLabel = if (selectedYear == currentYear) "$selectedYear YTD" else "$selectedYear"
@@ -423,11 +428,43 @@ fun TotalCompContent(
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                         AdpCategoryRow("ADP RS Employer Match", projectedAdp.employerMatchCents, accentColor = PositiveGreen)
                         if (projectedAdp.postStubDepositCount > 0) {
-                            Text(
-                                text = "Includes +${MoneyFormat.format(projectedAdp.postStubEstimatedGrossCents, true)} est. gross from ${projectedAdp.postStubDepositCount} post-stub paycheck/bonus deposit(s), scaled proportionally using your ADP rates.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Includes +${MoneyFormat.format(projectedAdp.postStubEstimatedGrossCents, true)} est. gross from ${projectedAdp.postStubDepositCount} post-stub payroll deposit(s).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { projectPostStubDeposits = false },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Exact Stub Only", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        } else if (!projectPostStubDeposits) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Showing exact paystub YTD only (post-stub projection paused).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { projectPostStubDeposits = true },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Re-enable", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }

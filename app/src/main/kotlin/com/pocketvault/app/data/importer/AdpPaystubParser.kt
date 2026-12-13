@@ -36,8 +36,12 @@ data class AdpPaystubSummary(
 object AdpPaystubParser {
 
     private val amountRegex = Regex("-?\\$?\\d{1,3}(?:,\\d{3})*\\.\\d{2}")
-    private val payDateRegex = Regex(
-        "(?:pay\\s*date|check\\s*date|period\\s*ending)\\s*:?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})",
+    private val explicitPayDateRegex = Regex(
+        "(?:pay\\s*date|check\\s*date)\\s*:?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})",
+        RegexOption.IGNORE_CASE,
+    )
+    private val periodEndingRegex = Regex(
+        "period\\s*ending\\s*:?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})",
         RegexOption.IGNORE_CASE,
     )
     private val anyDateRegex = Regex("\\b(\\d{1,2}/\\d{1,2}/20\\d{2})\\b")
@@ -242,7 +246,10 @@ object AdpPaystubParser {
     }
 
     private fun extractPayDate(rawText: String): LocalDate? {
-        val candidate = payDateRegex.find(rawText)?.groupValues?.getOrNull(1)
+        // Strictly prioritize Pay Date / Check Date over Period Ending so the stub's own
+        // paycheck (which posts on Pay Date, days after Period Ending) is never double-counted.
+        val candidate = explicitPayDateRegex.find(rawText)?.groupValues?.getOrNull(1)
+            ?: periodEndingRegex.find(rawText)?.groupValues?.getOrNull(1)
             ?: anyDateRegex.find(rawText)?.groupValues?.getOrNull(1)
             ?: return null
         for (fmt in dateFormatters) {

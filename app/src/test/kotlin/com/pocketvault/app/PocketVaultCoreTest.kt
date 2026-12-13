@@ -418,6 +418,7 @@ class PocketVaultCoreTest {
     fun adpPaystubParserExtractsGrossTaxesBenefitsRetirementAndEmployerMatch() {
         val sampleAdpText = """
             ADP EARNINGS STATEMENT
+            Period Ending: 12/05/2026
             Pay Date: 12/11/2026
             Gross Pay            5,200.00   124,800.00
             Federal Income Tax     810.00    19,440.00
@@ -442,8 +443,11 @@ class PocketVaultCoreTest {
         assertEquals(624_000L, parsed.employerMatchYtdCents)
         assertEquals(13_104_000L, parsed.totalCompWithMatchCents)
 
-        // Larger bonus deposit after paystub date scales Gross, Taxes, Benefits, 401k, and Match proportionally
+        // Larger bonus deposit after paystub date (>4 day buffer) scales Gross, Taxes, Benefits, 401k, and Match proportionally,
+        // while same-cycle bank-delayed paycheck (2 days after stub) and non-payroll Zelle deposit are NOT double-counted.
         val bonusTxs = listOf(
+            Transaction("late_same", null, "fl1", "chk1", LocalDate.of(2026, 12, 13), 290_220L, "ADP Payroll", "ADP PAYROLL", DefaultCategories.INCOME),
+            Transaction("zelle_non_pay", null, "fz1", "chk1", LocalDate.of(2026, 12, 20), 150_000L, "Zelle Friend", "ZELLE FROM ALEX", DefaultCategories.INCOME),
             Transaction("b1", null, "fb1", "chk1", LocalDate.of(2026, 12, 18), 600_000L, "ADP Bonus Payroll", "ADP BONUS", DefaultCategories.INCOME),
         )
         val projected = FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(parsed, bonusTxs)
