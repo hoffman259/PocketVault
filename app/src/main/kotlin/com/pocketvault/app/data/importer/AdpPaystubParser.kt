@@ -178,52 +178,61 @@ object AdpPaystubParser {
 
         for (i in lines.indices) {
             val line = lines[i]
-            val lower = line.lowercase(Locale.US)
-            var amounts = extractAmountsCents(line)
-            if (amounts.isEmpty() && i + 1 < lines.size) {
+            val segments = extractLabelAmountSegments(line).ifEmpty {
                 // Handle PDFBox column breaks where the label is on one line and the amounts are on the next
-                val nextLine = lines[i + 1]
-                val nextAmounts = extractAmountsCents(nextLine)
-                if (nextAmounts.isNotEmpty() && nextLine.replace(amountRegex, "").trim().length <= 6) {
-                    amounts = nextAmounts
+                if (i + 1 < lines.size) {
+                    val nextLine = lines[i + 1]
+                    val nextAmounts = extractAmountsCents(nextLine)
+                    if (nextAmounts.isNotEmpty() && nextLine.replace(amountRegex, "").trim().length <= 6) {
+                        listOf(line to nextAmounts)
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
                 }
             }
-            if (amounts.isEmpty()) continue
-            // On ADP paystubs, lines with both Current and YTD show YTD as the last/rightmost amount
-            val ytdAmt = kotlin.math.abs(amounts.last())
 
-            when {
-                matchKeywords.any { lower.contains(it) } || erWordRegex.containsMatchIn(lower) -> {
-                    val labelKey = lower.replace(amountRegex, "").replace(Regex("\\s+"), " ").trim()
-                    if (seenMatchLabels.add(labelKey)) {
-                        employerMatchYtd += ytdAmt
-                    } else {
-                        employerMatchYtd = maxOf(employerMatchYtd, ytdAmt)
+            for ((segLabel, amounts) in segments) {
+                if (amounts.isEmpty()) continue
+                val lower = segLabel.trim().lowercase(Locale.US)
+                if (lower.isEmpty()) continue
+                // On ADP paystubs, each label's amounts end with YTD as the rightmost amount
+                val ytdAmt = kotlin.math.abs(amounts.last())
+
+                when {
+                    matchKeywords.any { lower.contains(it) } || erWordRegex.containsMatchIn(lower) -> {
+                        val labelKey = lower.replace(amountRegex, "").replace(Regex("\\s+"), " ").trim()
+                        if (seenMatchLabels.add(labelKey)) {
+                            employerMatchYtd += ytdAmt
+                        } else {
+                            employerMatchYtd = maxOf(employerMatchYtd, ytdAmt)
+                        }
                     }
-                }
-                lower.startsWith("gross pay") || lower.startsWith("total gross") || lower.startsWith("gross earnings") || Regex("^gross\\b").containsMatchIn(lower) -> {
-                    grossYtd = maxOf(grossYtd, ytdAmt)
-                }
-                lower.startsWith("net pay") || lower.startsWith("total net") -> {
-                    netPayYtd = maxOf(netPayYtd, ytdAmt)
-                }
-                lower.startsWith("total taxes") || lower.startsWith("statutory taxes") || Regex("^taxes\\b").containsMatchIn(lower) -> {
-                    explicitTaxesYtd = maxOf(explicitTaxesYtd, ytdAmt)
-                }
-                lower.startsWith("total benefits") || Regex("^benefits\\b").containsMatchIn(lower) -> {
-                    explicitBenefitsYtd = maxOf(explicitBenefitsYtd, ytdAmt)
-                }
-                lower.startsWith("total retirement") || Regex("^retirement\\b").containsMatchIn(lower) -> {
-                    explicitRetirementYtd = maxOf(explicitRetirementYtd, ytdAmt)
-                }
-                retirementKeywords.any { lower.contains(it) } && !lower.contains("match") && !lower.contains("employer") -> {
-                    summedRetirementYtd += ytdAmt
-                }
-                taxKeywords.any { lower.contains(it) } -> {
-                    summedTaxesYtd += ytdAmt
-                }
-                benefitKeywords.any { lower.contains(it) } && !lower.contains("employer") -> {
-                    summedBenefitsYtd += ytdAmt
+                    lower.startsWith("gross pay") || lower.startsWith("total gross") || lower.startsWith("gross earnings") || Regex("^gross\\b").containsMatchIn(lower) -> {
+                        grossYtd = maxOf(grossYtd, ytdAmt)
+                    }
+                    lower.startsWith("net pay") || lower.startsWith("total net") -> {
+                        netPayYtd = maxOf(netPayYtd, ytdAmt)
+                    }
+                    lower.startsWith("total taxes") || lower.startsWith("statutory taxes") || Regex("^taxes\\b").containsMatchIn(lower) -> {
+                        explicitTaxesYtd = maxOf(explicitTaxesYtd, ytdAmt)
+                    }
+                    lower.startsWith("total benefits") || Regex("^benefits\\b").containsMatchIn(lower) -> {
+                        explicitBenefitsYtd = maxOf(explicitBenefitsYtd, ytdAmt)
+                    }
+                    lower.startsWith("total retirement") || Regex("^retirement\\b").containsMatchIn(lower) -> {
+                        explicitRetirementYtd = maxOf(explicitRetirementYtd, ytdAmt)
+                    }
+                    retirementKeywords.any { lower.contains(it) } && !lower.contains("match") && !lower.contains("employer") -> {
+                        summedRetirementYtd += ytdAmt
+                    }
+                    taxKeywords.any { lower.contains(it) } -> {
+                        summedTaxesYtd += ytdAmt
+                    }
+                    benefitKeywords.any { lower.contains(it) } && !lower.contains("employer") -> {
+                        summedBenefitsYtd += ytdAmt
+                    }
                 }
             }
         }
@@ -258,12 +267,49 @@ object AdpPaystubParser {
         return null
     }
 
+    /**
+     * Splits a single horizontal PDF line into (label, amounts) pairs so two-column ADP paystubs
+     * (e.g. "401(k) Pre-Tax 650.00 16,250.00   ADP RS Employer Match 350.00 9,100.00") parse
+     * each column with its own adjacent amounts instead of leaking across columns.
+     */
+    private fun extractLabelAmountSegments(line: String): List<Pair<String, List<Long>>> {
+        val matches = amountRegex.findAll(line).toList()
+        if (matches.isEmpty()) return emptyList()
+
+        val result = mutableListOf<Pair<String, List<Long>>>()
+        var currentLabel = line.substring(0, matches.first().range.first).trim()
+        var currentAmounts = mutableListOf<Long>()
+
+        for (idx in matches.indices) {
+            val m = matches[idx]
+            val cents = parseAmountTokenCents(m.value)
+            if (idx > 0) {
+                val gapText = line.substring(matches[idx - 1].range.last + 1, m.range.first).trim()
+                val startsNewSegment = gapText.any { it.isLetter() }
+                if (startsNewSegment) {
+                    if (currentLabel.isNotBlank() && currentAmounts.isNotEmpty()) {
+                        result += currentLabel to currentAmounts.toList()
+                    }
+                    currentLabel = gapText
+                    currentAmounts = mutableListOf()
+                }
+            }
+            if (cents != null) currentAmounts += cents
+        }
+        if (currentLabel.isNotBlank() && currentAmounts.isNotEmpty()) {
+            result += currentLabel to currentAmounts.toList()
+        }
+        return result
+    }
+
+    private fun parseAmountTokenCents(raw: String): Long? {
+        val cleaned = raw.replace("$", "").replace(",", "").trim()
+        return cleaned.toBigDecimalOrNull()
+            ?.multiply(BigDecimal(100))
+            ?.setScale(0, RoundingMode.HALF_UP)
+            ?.toLong()
+    }
+
     private fun extractAmountsCents(line: String): List<Long> =
-        amountRegex.findAll(line).mapNotNull { match ->
-            val cleaned = match.value.replace("$", "").replace(",", "").trim()
-            cleaned.toBigDecimalOrNull()
-                ?.multiply(BigDecimal(100))
-                ?.setScale(0, RoundingMode.HALF_UP)
-                ?.toLong()
-        }.toList()
+        amountRegex.findAll(line).mapNotNull { parseAmountTokenCents(it.value) }.toList()
 }

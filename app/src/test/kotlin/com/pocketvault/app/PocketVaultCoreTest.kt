@@ -696,4 +696,23 @@ class PocketVaultCoreTest {
         assertTrue(estimate.isProjectedFromPartialHistory)
         assertEquals(800_000L, estimate.totalMatchCents) // 50% of $16,000 = $8,000
     }
+
+    @Test
+    fun adpPaystubParserHandlesTwoColumnSideBySideLines() {
+        val twoColText = """
+            ADP EARNINGS STATEMENT
+            Period Ending: 12/05/2026    Pay Date: 12/11/2026
+            Gross Pay 5,000.00 124,000.00    Federal Income Tax 800.00 19,200.00
+            401(k) Pre-Tax 650.00 16,250.00    ADP RS Employer Match 375.00 9,375.00
+            Medical Pre-Tax 180.00 4,320.00    Net Pay 2,850.00 68,400.00
+        """.trimIndent()
+        val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(twoColText, "adp_twocol.pdf")
+        assertEquals("2026-12-11", parsed.payDateIso)
+        assertEquals(12_400_000L, parsed.grossYtdCents)
+        assertEquals(1_920_000L, parsed.taxesYtdCents)
+        assertEquals(1_625_000L, parsed.retirementYtdCents)
+        assertEquals(937_500L, parsed.employerMatchYtdCents)
+        assertEquals(432_000L, parsed.benefitsYtdCents)
+        assertEquals(6_840_000L, parsed.netPayYtdCents)
+    }
 }

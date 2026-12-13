@@ -156,7 +156,7 @@ fun TotalCompContent(
     }
     val effectiveTotalCompCents = when {
         hasTaxForms -> taxFormsGrossCents + effectiveMatchCents
-        projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.totalCompWithMatchCents
+        projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents + effectiveMatchCents
         else -> summary.totalCompensationCents
     }
     val combined401kCents = effective401kCents + effectiveMatchCents
