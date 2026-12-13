@@ -55,7 +55,7 @@ fun CashFlowDetailScreen(
     onMarkAsTransfer: (com.pocketvault.app.data.model.Transaction) -> Unit = {},
 ) {
     val monthsDescending = remember(state.cashFlow) { state.cashFlow.reversed() }
-    var selectedMonth by remember(monthsDescending) {
+    var selectedMonth by remember {
         mutableStateOf(monthsDescending.firstOrNull()?.month ?: YearMonth.now())
     }
     var transferCandidate by remember { mutableStateOf<com.pocketvault.app.data.model.Transaction?>(null) }
