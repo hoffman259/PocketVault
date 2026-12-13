@@ -367,7 +367,7 @@ private fun PocketVaultRoot(
                         }
                         runCatching {
                             openDocsLauncher.launch(primaryIntent)
-                        }.onFailure {
+                        }.onFailure { primaryErr ->
                             val fallbackIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
                                 type = "*/*"
@@ -375,6 +375,8 @@ private fun PocketVaultRoot(
                             }
                             runCatching {
                                 openDocsLauncher.launch(Intent.createChooser(fallbackIntent, "Choose CSV, Excel, or PDF files"))
+                            }.onFailure { fallbackErr ->
+                                viewModel.showMessage("Could not open file picker: ${fallbackErr.message ?: primaryErr.message}")
                             }
                         }
                     },

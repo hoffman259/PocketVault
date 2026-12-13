@@ -22,8 +22,8 @@ android {
     applicationId = "com.pocketvault.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 11
-    versionName = "1.3.3"
+    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 12
+    versionName = "1.3.4"
   }
 
   signingConfigs {
@@ -104,6 +104,7 @@ dependencies {
 
   // Biometric unlock & optional background sync
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.fragment.ktx)
   implementation(libs.androidx.work.runtime.ktx)
 
   // Navigation

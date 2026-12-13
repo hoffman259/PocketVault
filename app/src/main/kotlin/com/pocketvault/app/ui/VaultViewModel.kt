@@ -40,6 +40,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _downloadProgressPct = MutableStateFlow<Int?>(null)
     val downloadProgressPct: StateFlow<Int?> = _downloadProgressPct.asStateFlow()
 
+    fun showMessage(message: String) {
+        _statusMessage.value = message
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
