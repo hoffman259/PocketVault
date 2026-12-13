@@ -1,0 +1,309 @@
+package com.pocketvault.app.data.importer
+
+import android.content.Context
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
+import kotlinx.serialization.Serializable
+import java.io.InputStream
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.LocalDate
+import java.util.Locale
+
+@Serializable
+data class TaxFormSummary(
+    val id: String,
+    val formType: String, // "W-2", "1099-NEC", "1099-MISC", "1099-INT", "1099-DIV", "1099"
+    val taxYear: Int,
+    val payerName: String = "",
+    val fileName: String = "",
+    val grossWagesCents: Long = 0L,
+    val box1WagesCents: Long = 0L,
+    val federalTaxWithheldCents: Long = 0L,
+    val socialSecurityTaxCents: Long = 0L,
+    val medicareTaxCents: Long = 0L,
+    val stateTaxWithheldCents: Long = 0L,
+    val retirement401kCents: Long = 0L,
+    val benefitsHsaCents: Long = 0L,
+) {
+    val totalTaxesCents: Long
+        get() = federalTaxWithheldCents + socialSecurityTaxCents + medicareTaxCents + stateTaxWithheldCents
+}
+
+/**
+ * Pure Kotlin parser for IRS Form W-2 and Form 1099 (NEC, MISC, INT, DIV, R) PDFs.
+ * Extracts tax year, gross/taxable wages or 1099 income, federal/FICA/state taxes withheld,
+ * and W-2 Box 12 401(k) / HSA amounts.
+ */
+object TaxFormParser {
+
+    private val amountRegex = Regex("-?\\$?\\d{1,3}(?:,\\d{3})*\\.\\d{2}")
+    private val yearRegex = Regex("\\b(20[1-3]\\d)\\b")
+    private val box12CodeRegex = Regex("\\b(D|AA|E|W)\\s+\\$?(\\d{1,3}(?:,\\d{3})*\\.\\d{2})\\b")
+
+    fun looksLikeTaxForm(rawText: String): Boolean {
+        val lower = rawText.lowercase(Locale.US)
+        val w2Signals = listOf(
+            "form w-2",
+            "wage and tax statement",
+            "wages, tips, other",
+            "federal income tax withheld",
+            "social security wages",
+            "medicare wages",
+        )
+        val form1099Signals = listOf(
+            "form 1099",
+            "1099-nec",
+            "1099-misc",
+            "1099-int",
+            "1099-div",
+            "1099-r",
+            "nonemployee compensation",
+            "miscellaneous information",
+            "interest income",
+            "dividends and distributions",
+        )
+        return w2Signals.count { lower.contains(it) } >= 2 ||
+            form1099Signals.count { lower.contains(it) } >= 2
+    }
+
+    fun extractAndParse(
+        context: Context,
+        inputStream: InputStream,
+        fileName: String = "",
+        fallbackYear: Int = LocalDate.now().year - 1,
+    ): TaxFormSummary {
+        PDFBoxResourceLoader.init(context.applicationContext)
+        val rawText = PDDocument.load(inputStream).use { doc ->
+            val stripper = PDFTextStripper().apply { sortByPosition = true }
+            stripper.getText(doc).orEmpty()
+        }
+        return parseTaxFormText(rawText, fileName, fallbackYear)
+    }
+
+    fun parseTaxFormText(
+        rawText: String,
+        fileName: String = "",
+        fallbackYear: Int = LocalDate.now().year - 1,
+    ): TaxFormSummary {
+        val lower = rawText.lowercase(Locale.US)
+        val formType = detectFormType(lower)
+        val taxYear = detectTaxYear(rawText, fileName, fallbackYear)
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+        return if (formType == "W-2") {
+            parseW2(lines, rawText, taxYear, fileName)
+        } else {
+            parse1099(lines, formType, taxYear, fileName)
+        }
+    }
+
+    private fun detectFormType(lower: String): String = when {
+        lower.contains("1099-nec") || lower.contains("nonemployee compensation") -> "1099-NEC"
+        lower.contains("1099-misc") || lower.contains("miscellaneous information") -> "1099-MISC"
+        lower.contains("1099-int") -> "1099-INT"
+        lower.contains("1099-div") || lower.contains("dividends and distributions") -> "1099-DIV"
+        lower.contains("1099-r") -> "1099-R"
+        lower.contains("1099") -> "1099"
+        else -> "W-2"
+    }
+
+    private fun detectTaxYear(rawText: String, fileName: String, fallbackYear: Int): Int {
+        // Check explicit "2025 Form W-2", "Form 1099-NEC 2025", "For calendar year 2025", or filename
+        val contextual = Regex(
+            "(?:calendar\\s+year|tax\\s+year|form\\s+w-?2|form\\s+1099[a-z-]*|wage\\s+and\\s+tax\\s+statement)\\D{0,20}(20[1-3]\\d)",
+            RegexOption.IGNORE_CASE,
+        ).find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (contextual != null) return contextual
+
+        val beforeForm = Regex(
+            "(20[1-3]\\d)\\D{0,15}(?:form\\s+w-?2|form\\s+1099|wage\\s+and\\s+tax)",
+            RegexOption.IGNORE_CASE,
+        ).find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (beforeForm != null) return beforeForm
+
+        val fromFile = yearRegex.find(fileName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (fromFile != null) return fromFile
+
+        val maxAllowed = LocalDate.now().year
+        return yearRegex.findAll(rawText)
+            .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+            .filter { it in 2015..maxAllowed }
+            .groupingBy { it }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key
+            ?: fallbackYear
+    }
+
+    private fun parseW2(
+        lines: List<String>,
+        rawText: String,
+        taxYear: Int,
+        fileName: String,
+    ): TaxFormSummary {
+        var box1 = 0L
+        var box2 = 0L
+        var box4 = 0L
+        var box5 = 0L
+        var box6 = 0L
+        var box17 = 0L
+        var retirement401k = 0L
+        var benefitsHsa = 0L
+        var payerName = ""
+
+        for (i in lines.indices) {
+            val line = lines[i]
+            val lower = line.lowercase(Locale.US)
+            var amounts = extractAmountsCents(line)
+            if (amounts.isEmpty() && i + 1 < lines.size) {
+                val next = lines[i + 1]
+                val nextAmts = extractAmountsCents(next)
+                if (nextAmts.isNotEmpty() && next.replace(amountRegex, "").trim().length <= 10) {
+                    amounts = nextAmts
+                }
+            }
+
+            if (payerName.isEmpty() && lower.contains("employer's name") && i + 1 < lines.size) {
+                payerName = lines[i + 1].take(48)
+            }
+
+            // Box 12 codes (D = 401k, AA = Roth 401k, E = 403b, W = HSA)
+            for (m in box12CodeRegex.findAll(line)) {
+                val code = m.groupValues[1].uppercase(Locale.US)
+                val amt = parseCents(m.groupValues[2]) ?: continue
+                when (code) {
+                    "D", "AA", "E" -> retirement401k += amt
+                    "W" -> benefitsHsa += amt
+                }
+            }
+
+            if (amounts.isEmpty()) continue
+            val firstAmt = kotlin.math.abs(amounts.first())
+            val lastAmt = kotlin.math.abs(amounts.last())
+
+            when {
+                lower.contains("wages, tips") || Regex("^1\\s+wages").containsMatchIn(lower) -> {
+                    box1 = maxOf(box1, firstAmt)
+                    if (amounts.size >= 2 && lower.contains("federal income tax")) {
+                        box2 = maxOf(box2, lastAmt)
+                    }
+                }
+                lower.contains("federal income tax withheld") || Regex("^2\\s+federal").containsMatchIn(lower) -> {
+                    box2 = maxOf(box2, lastAmt)
+                }
+                lower.contains("social security tax withheld") || Regex("^4\\s+social").containsMatchIn(lower) -> {
+                    box4 = maxOf(box4, lastAmt)
+                }
+                lower.contains("medicare wages") || Regex("^5\\s+medicare").containsMatchIn(lower) -> {
+                    box5 = maxOf(box5, firstAmt)
+                    if (amounts.size >= 2 && lower.contains("medicare tax")) {
+                        box6 = maxOf(box6, lastAmt)
+                    }
+                }
+                lower.contains("medicare tax withheld") || Regex("^6\\s+medicare").containsMatchIn(lower) -> {
+                    box6 = maxOf(box6, lastAmt)
+                }
+                lower.contains("state income tax") || Regex("^17\\s+state").containsMatchIn(lower) -> {
+                    box17 = maxOf(box17, lastAmt)
+                }
+            }
+        }
+
+        // Box 5 (Medicare wages) includes pre-tax 401(k) contributions, so maxOf(box5, box1 + 401k)
+        // best reflects true Gross Compensation from a W-2.
+        val gross = maxOf(box5, box1 + retirement401k, box1)
+        val cleanId = "w2_${taxYear}_${fileName.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").take(24)}"
+
+        return TaxFormSummary(
+            id = cleanId,
+            formType = "W-2",
+            taxYear = taxYear,
+            payerName = payerName.ifBlank { fileName.substringBeforeLast('.') },
+            fileName = fileName,
+            grossWagesCents = gross,
+            box1WagesCents = box1,
+            federalTaxWithheldCents = box2,
+            socialSecurityTaxCents = box4,
+            medicareTaxCents = box6,
+            stateTaxWithheldCents = box17,
+            retirement401kCents = retirement401k,
+            benefitsHsaCents = benefitsHsa,
+        )
+    }
+
+    private fun parse1099(
+        lines: List<String>,
+        formType: String,
+        taxYear: Int,
+        fileName: String,
+    ): TaxFormSummary {
+        var grossIncome = 0L
+        var fedTax = 0L
+        var stateTax = 0L
+        var payerName = ""
+
+        for (i in lines.indices) {
+            val line = lines[i]
+            val lower = line.lowercase(Locale.US)
+            var amounts = extractAmountsCents(line)
+            if (amounts.isEmpty() && i + 1 < lines.size) {
+                val next = lines[i + 1]
+                val nextAmts = extractAmountsCents(next)
+                if (nextAmts.isNotEmpty() && next.replace(amountRegex, "").trim().length <= 10) {
+                    amounts = nextAmts
+                }
+            }
+
+            if (payerName.isEmpty() && lower.contains("payer's name") && i + 1 < lines.size) {
+                payerName = lines[i + 1].take(48)
+            }
+
+            if (amounts.isEmpty()) continue
+            val amt = kotlin.math.abs(amounts.last())
+
+            when {
+                lower.contains("nonemployee compensation") ||
+                    lower.contains("other income") ||
+                    lower.contains("interest income") ||
+                    lower.contains("total ordinary dividends") ||
+                    lower.contains("gross distribution") ||
+                    lower.contains("rents") ||
+                    lower.contains("royalties") -> {
+                    grossIncome = maxOf(grossIncome, amt)
+                }
+                lower.contains("federal income tax withheld") -> {
+                    fedTax = maxOf(fedTax, amt)
+                }
+                lower.contains("state tax withheld") || lower.contains("state income tax") -> {
+                    stateTax = maxOf(stateTax, amt)
+                }
+            }
+        }
+
+        val cleanId = "${formType.lowercase(Locale.US).replace("-", "")}_${taxYear}_${fileName.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").take(24)}"
+        return TaxFormSummary(
+            id = cleanId,
+            formType = formType,
+            taxYear = taxYear,
+            payerName = payerName.ifBlank { fileName.substringBeforeLast('.') },
+            fileName = fileName,
+            grossWagesCents = grossIncome,
+            box1WagesCents = grossIncome,
+            federalTaxWithheldCents = fedTax,
+            stateTaxWithheldCents = stateTax,
+        )
+    }
+
+    private fun extractAmountsCents(line: String): List<Long> =
+        amountRegex.findAll(line).mapNotNull { parseCents(it.value) }.toList()
+
+    private fun parseCents(raw: String): Long? {
+        val cleaned = raw.replace("$", "").replace(",", "").trim()
+        return cleaned.toBigDecimalOrNull()
+            ?.multiply(BigDecimal(100))
+            ?.setScale(0, RoundingMode.HALF_UP)
+            ?.toLong()
+    }
+}

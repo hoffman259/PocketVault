@@ -185,13 +185,22 @@ data class PortfolioSummary(
  */
 object FinanceAnalyticsEngine {
 
+    fun isInvestmentOrSchwabAccount(acct: Account?): Boolean {
+        if (acct == null) return false
+        if (acct.type.isInvestment) return true
+        val combined = "${acct.name} ${acct.institution}".lowercase()
+        return combined.contains("schwab") || combined.contains("529") || combined.contains("brokerage")
+    }
+
     fun computeSpendingBreakdown(
         transactions: List<Transaction>,
         categories: List<Category>,
         timeframe: Timeframe,
         referenceDate: LocalDate = LocalDate.now(),
+        accounts: List<Account> = emptyList(),
     ): SpendingBreakdown {
         val catMap = categories.associateBy { it.id }
+        val investmentAccountIds = accounts.filter { isInvestmentOrSchwabAccount(it) }.map { it.id }.toSet()
         val startDate = when (timeframe) {
             Timeframe.MONTHLY -> referenceDate.withDayOfMonth(1)
             Timeframe.QUARTERLY -> referenceDate.minusMonths(2).withDayOfMonth(1)
@@ -201,6 +210,7 @@ object FinanceAnalyticsEngine {
         val expenses = transactions.filter { tx ->
             !tx.isTransfer &&
                 tx.amountCents < 0L &&
+                tx.accountId !in investmentAccountIds &&
                 !tx.postedDate.isBefore(startDate) &&
                 !tx.postedDate.isAfter(referenceDate) &&
                 catMap[tx.categoryId]?.isTransfer != true
@@ -660,14 +670,17 @@ object FinanceAnalyticsEngine {
         categories: List<Category>,
         monthsBack: Int = 6,
         referenceDate: LocalDate = LocalDate.now(),
+        accounts: List<Account> = emptyList(),
     ): List<MonthlyCashFlow> {
         val catMap = categories.associateBy { it.id }
+        val investmentAccountIds = accounts.filter { isInvestmentOrSchwabAccount(it) }.map { it.id }.toSet()
         val currentMonth = YearMonth.from(referenceDate)
         val months = ((monthsBack - 1) downTo 0).map { currentMonth.minusMonths(it.toLong()) }
 
         return months.map { ym ->
             val monthTxs = transactions.filter { tx ->
                 !tx.isTransfer &&
+                    tx.accountId !in investmentAccountIds &&
                     YearMonth.from(tx.postedDate) == ym &&
                     catMap[tx.categoryId]?.isTransfer != true
             }
@@ -693,8 +706,10 @@ object FinanceAnalyticsEngine {
         transactions: List<Transaction>,
         categories: List<Category>,
         referenceDate: LocalDate = LocalDate.now(),
+        accounts: List<Account> = emptyList(),
     ): MonthlyIncomeForecast {
         val catMap = categories.associateBy { it.id }
+        val investmentAccountIds = accounts.filter { isInvestmentOrSchwabAccount(it) }.map { it.id }.toSet()
         val currentMonth = YearMonth.from(referenceDate)
         val endOfMonth = currentMonth.atEndOfMonth()
         val lookbackStart = referenceDate.minusDays(120)
@@ -703,6 +718,7 @@ object FinanceAnalyticsEngine {
             transactions.filter { tx ->
                 !tx.isTransfer &&
                     tx.amountCents > 0L &&
+                    tx.accountId !in investmentAccountIds &&
                     !tx.postedDate.isAfter(referenceDate) &&
                     catMap[tx.categoryId]?.isTransfer != true
             },

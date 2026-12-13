@@ -11,6 +11,8 @@ import com.pocketvault.app.data.importer.ColumnMapping
 import com.pocketvault.app.data.importer.CsvExcelParser
 import com.pocketvault.app.data.importer.ParsedRow
 import com.pocketvault.app.data.importer.PdfStatementParser
+import com.pocketvault.app.data.importer.TaxFormParser
+import com.pocketvault.app.data.importer.TaxFormSummary
 import com.pocketvault.app.data.importer.TransactionFingerprint
 import com.pocketvault.app.data.model.Account
 import com.pocketvault.app.data.model.AccountType
@@ -72,6 +74,7 @@ data class VaultState(
     val budgetProgress: List<BudgetProgress> = emptyList(),
     val portfolio: PortfolioSummary = PortfolioSummary(0, 0, 0, 0, 0, 0, 0, 0, emptyList(), emptyList()),
     val adpPaystubsByYear: Map<Int, AdpPaystubSummary> = emptyMap(),
+    val taxFormsByYear: Map<Int, List<TaxFormSummary>> = emptyMap(),
     val showMonthlyPaystubReminder: Boolean = false,
 ) {
     val isSimpleFinConnected: Boolean
@@ -236,12 +239,36 @@ class VaultRepository(private val appContext: Context) {
             }
         }
         val categories = database.getAllCategories()
-        val transactions = database.getAllTransactions()
+        val batches = database.getAllImportBatches()
+        val schwabAccountIds = accounts
+            .filter { FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(it) }
+            .map { it.id }
+            .toSet()
+        val schwabBatchIds = batches
+            .filter { it.fileName.contains("schwab", ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+        val rawTransactions = database.getAllTransactions()
+        // Auto-categorize any already-imported Schwab / investment transactions into Investments
+        // so they are excluded from income and cash flow immediately on unlock.
+        val transactions = if (schwabAccountIds.isNotEmpty() || schwabBatchIds.isNotEmpty()) {
+            rawTransactions.map { tx ->
+                val isSchwabTx = tx.accountId in schwabAccountIds ||
+                    (tx.importBatchId != null && tx.importBatchId in schwabBatchIds)
+                if (isSchwabTx && (tx.categoryId != DefaultCategories.INVESTMENTS || !tx.isTransfer)) {
+                    database.updateTransactionCategory(tx.id, DefaultCategories.INVESTMENTS, isTransfer = true)
+                    tx.copy(categoryId = DefaultCategories.INVESTMENTS, isTransfer = true)
+                } else {
+                    tx
+                }
+            }
+        } else {
+            rawTransactions
+        }
         val holdings = database.getAllHoldings()
         val snapshots = database.getAllBalanceSnapshots()
         val rules = database.getAllRules()
         val budgets = database.getAllBudgets()
-        val batches = database.getAllImportBatches()
         val settings = database.getAllSettings()
         val tf = _state.value.selectedTimeframe
         val today = LocalDate.now()
@@ -260,7 +287,7 @@ class VaultRepository(private val appContext: Context) {
             ?.toSet()
             ?: emptySet()
 
-        val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today)
+        val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today, accounts)
         val recurring = FinanceAnalyticsEngine.detectRecurringCharges(
             transactions = transactions,
             categories = categories,
@@ -269,8 +296,8 @@ class VaultRepository(private val appContext: Context) {
         )
         val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today, accounts)
             .filterNot { it.id in dismissedIds }
-        val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today)
-        val incomeForecast = FinanceAnalyticsEngine.forecastCurrentMonthIncome(transactions, categories, today)
+        val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today, accounts)
+        val incomeForecast = FinanceAnalyticsEngine.forecastCurrentMonthIncome(transactions, categories, today, accounts)
         val budgetProgress = FinanceAnalyticsEngine.computeBudgetProgress(budgets, transactions, categories, today)
         val portfolio = FinanceAnalyticsEngine.computePortfolioSummary(
             accounts = accounts,
@@ -282,6 +309,8 @@ class VaultRepository(private val appContext: Context) {
         )
 
         val adpPaystubsByYear = parseAdpPaystubsJson(settings[VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES])
+        val taxFormsByYear = parseTaxFormsJson(settings[VaultSettingsKeys.TAX_FORM_SUMMARIES])
+            .groupBy { it.taxYear }
         val currentYmStr = YearMonth.from(today).toString()
         val lastUploadYm = settings[VaultSettingsKeys.LAST_PAYSTUB_UPLOAD_YM]
         val dismissedReminderYm = settings[VaultSettingsKeys.DISMISSED_PAYSTUB_REMINDER_YM]
@@ -310,6 +339,7 @@ class VaultRepository(private val appContext: Context) {
             budgetProgress = budgetProgress,
             portfolio = portfolio,
             adpPaystubsByYear = adpPaystubsByYear,
+            taxFormsByYear = taxFormsByYear,
             showMonthlyPaystubReminder = showPaystubReminder,
         )
     }
@@ -392,6 +422,7 @@ class VaultRepository(private val appContext: Context) {
 
         val batchId = "sfin_${UUID.randomUUID().toString().take(8)}"
         var dupes = 0
+        val acctById = payload.accounts.associateBy { it.id }
         val newTxs = payload.transactions.mapNotNull { tx ->
             if (tx.externalId != null && tx.externalId in existingExtIds) {
                 dupes++
@@ -401,17 +432,25 @@ class VaultRepository(private val appContext: Context) {
                 dupes++
                 return@mapNotNull null
             }
-            val catResult = RulesCategorizer.categorize(
-                merchant = tx.merchant,
-                rawDescription = tx.rawDescription,
-                amountCents = tx.amountCents,
-                userRules = userRules,
-            )
-            tx.copy(
-                categoryId = catResult.categoryId,
-                isTransfer = catResult.isTransfer,
-                importBatchId = batchId,
-            )
+            if (FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(acctById[tx.accountId])) {
+                tx.copy(
+                    categoryId = DefaultCategories.INVESTMENTS,
+                    isTransfer = true,
+                    importBatchId = batchId,
+                )
+            } else {
+                val catResult = RulesCategorizer.categorize(
+                    merchant = tx.merchant,
+                    rawDescription = tx.rawDescription,
+                    amountCents = tx.amountCents,
+                    userRules = userRules,
+                )
+                tx.copy(
+                    categoryId = catResult.categoryId,
+                    isTransfer = catResult.isTransfer,
+                    importBatchId = batchId,
+                )
+            }
         }
 
         val inserted = database.insertTransactions(newTxs)
@@ -564,6 +603,10 @@ class VaultRepository(private val appContext: Context) {
             val batchId = "imp_${UUID.randomUUID().toString().take(8)}"
             var dupes = 0
 
+            val targetAccount = database.getAllAccounts().firstOrNull { it.id == targetAccountId }
+            val forceInvestment = FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(targetAccount) ||
+                preview.fileName.contains("schwab", ignoreCase = true)
+
             val toInsert = preview.rows.mapNotNull { row ->
                 val amt = if (invertAmounts) -row.amountCents else row.amountCents
                 val fp = TransactionFingerprint.compute(targetAccountId, row.postedDate, amt, row.rawDescription)
@@ -571,13 +614,18 @@ class VaultRepository(private val appContext: Context) {
                     dupes++
                     return@mapNotNull null
                 }
-                val cat = RulesCategorizer.categorize(
-                    merchant = row.merchant,
-                    rawDescription = row.rawDescription,
-                    amountCents = amt,
-                    userRules = userRules,
-                    sourceCategoryHint = row.sourceCategoryHint,
-                )
+                val (catId, isTransferFlag) = if (forceInvestment) {
+                    DefaultCategories.INVESTMENTS to true
+                } else {
+                    val cat = RulesCategorizer.categorize(
+                        merchant = row.merchant,
+                        rawDescription = row.rawDescription,
+                        amountCents = amt,
+                        userRules = userRules,
+                        sourceCategoryHint = row.sourceCategoryHint,
+                    )
+                    cat.categoryId to cat.isTransfer
+                }
                 Transaction(
                     id = "tx_${UUID.randomUUID().toString().take(12)}",
                     fingerprint = fp,
@@ -586,8 +634,8 @@ class VaultRepository(private val appContext: Context) {
                     amountCents = amt,
                     merchant = row.merchant,
                     rawDescription = row.rawDescription,
-                    categoryId = cat.categoryId,
-                    isTransfer = cat.isTransfer,
+                    categoryId = catId,
+                    isTransfer = isTransferFlag,
                     importBatchId = batchId,
                 )
             }
@@ -788,6 +836,52 @@ class VaultRepository(private val appContext: Context) {
             existing.entries.joinToString(";") { "${it.key}=${it.value}" },
         )
         refreshState()
+    }
+
+    private fun parseTaxFormsJson(raw: String?): List<TaxFormSummary> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            paystubJson.decodeFromString<List<TaxFormSummary>>(raw)
+        }.getOrElse { emptyList() }
+    }
+
+    suspend fun importTaxFormPdf(uri: Uri, fileName: String): Result<TaxFormSummary> =
+        withContext(Dispatchers.IO) {
+            val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+            runCatching {
+                val stream = appContext.contentResolver.openInputStream(uri)
+                    ?: error("Could not open tax form PDF")
+                val parsed = stream.use { TaxFormParser.extractAndParse(appContext, it, fileName) }
+                if (parsed.grossWagesCents == 0L && parsed.totalTaxesCents == 0L && parsed.retirement401kCents == 0L) {
+                    error("Could not extract wages or tax figures from '$fileName'.")
+                }
+                saveTaxFormSummaryInternal(database, parsed)
+                refreshState()
+                parsed
+            }
+        }
+
+    suspend fun saveTaxFormSummary(summary: TaxFormSummary) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        saveTaxFormSummaryInternal(database, summary)
+        refreshState()
+    }
+
+    suspend fun deleteTaxForm(formId: String) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val updated = parseTaxFormsJson(database.getSetting(VaultSettingsKeys.TAX_FORM_SUMMARIES))
+            .filterNot { it.id == formId }
+        database.putSetting(VaultSettingsKeys.TAX_FORM_SUMMARIES, paystubJson.encodeToString(updated))
+        refreshState()
+    }
+
+    private fun saveTaxFormSummaryInternal(database: VaultDatabase, summary: TaxFormSummary) {
+        val current = parseTaxFormsJson(database.getSetting(VaultSettingsKeys.TAX_FORM_SUMMARIES))
+            .filterNot { it.id == summary.id } + summary
+        database.putSetting(
+            VaultSettingsKeys.TAX_FORM_SUMMARIES,
+            paystubJson.encodeToString(current.sortedWith(compareByDescending<TaxFormSummary> { it.taxYear }.thenBy { it.formType })),
+        )
     }
 
     suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {

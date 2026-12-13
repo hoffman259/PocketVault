@@ -195,6 +195,49 @@ private fun PocketVaultRoot(
         }
     }
 
+    val taxFormLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val uris = buildList {
+                val clip = data?.clipData
+                if (clip != null) {
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i)?.uri?.let { add(it) }
+                    }
+                } else {
+                    data?.data?.let { add(it) }
+                }
+            }
+            uris.forEach { uri ->
+                viewModel.importTaxFormPdf(uri, resolveFileName(uri))
+            }
+        }
+    }
+
+    fun launchTaxFormPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        runCatching {
+            taxFormLauncher.launch(intent)
+        }.onFailure {
+            val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            runCatching {
+                taxFormLauncher.launch(Intent.createChooser(fallback, "Choose W-2 or 1099 PDF"))
+            }.onFailure { err ->
+                viewModel.showMessage("Could not open PDF picker: ${err.message}")
+            }
+        }
+    }
+
     fun launchAdpPaystubPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -422,6 +465,8 @@ private fun PocketVaultRoot(
                     onOpenCashFlowDetail = { showCashFlowDetail = true },
                     onUploadAdpPaystub = { launchAdpPaystubPicker() },
                     onSaveAdpPaystub = { viewModel.saveAdpPaystubSummary(it) },
+                    onUploadTaxForm = { launchTaxFormPicker() },
+                    onDeleteTaxForm = { id, label -> viewModel.deleteTaxForm(id, label) },
                     onSaveFinishProsAnnualComp = { year, cents -> viewModel.saveFinishProsAnnualComp(year, cents) },
                     onMarkAsTransfer = { tx ->
                         viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)

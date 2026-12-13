@@ -182,6 +182,8 @@ fun WealthScreen(
     onOpenCashFlowDetail: () -> Unit = {},
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    onUploadTaxForm: () -> Unit = {},
+    onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
 ) {
@@ -204,6 +206,8 @@ fun WealthScreen(
                 state = state,
                 onUploadAdpPaystub = onUploadAdpPaystub,
                 onSaveAdpPaystub = onSaveAdpPaystub,
+                onUploadTaxForm = onUploadTaxForm,
+                onDeleteTaxForm = onDeleteTaxForm,
                 onSaveFinishProsAnnualComp = onSaveFinishProsAnnualComp,
                 onMarkAsTransfer = onMarkAsTransfer,
             )
@@ -250,6 +254,7 @@ private fun WealthOverviewContent(
             state.transactions.filter { tx ->
                 !tx.isTransfer &&
                     tx.amountCents > 0L &&
+                    !FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(acctMap[tx.accountId]) &&
                     catMap[tx.categoryId]?.isTransfer != true
             },
         )

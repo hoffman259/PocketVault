@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material3.AlertDialog
@@ -29,6 +30,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -68,13 +70,15 @@ fun TotalCompContent(
     state: VaultState,
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    onUploadTaxForm: () -> Unit = {},
+    onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
 ) {
     val currentYear = remember { LocalDate.now().year }
-    val availableYears = remember(state.transactions, state.adpPaystubsByYear, currentYear) {
+    val availableYears = remember(state.transactions, state.adpPaystubsByYear, state.taxFormsByYear, currentYear) {
         val txYears = state.transactions.map { it.postedDate.year }.toSet()
-        (txYears + state.adpPaystubsByYear.keys + currentYear).sortedDescending()
+        (txYears + state.adpPaystubsByYear.keys + state.taxFormsByYear.keys + currentYear).sortedDescending()
     }
     var selectedYear by remember(availableYears) { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
     var showAllCashItems by remember { mutableStateOf(false) }
@@ -110,6 +114,12 @@ fun TotalCompContent(
     }
 
     val adpStub = state.adpPaystubsByYear[selectedYear]
+    val yearTaxForms = state.taxFormsByYear[selectedYear].orEmpty()
+    val taxFormsGrossCents = yearTaxForms.sumOf { it.grossWagesCents }
+    val taxFormsTaxesCents = yearTaxForms.sumOf { it.totalTaxesCents }
+    val taxForms401kCents = yearTaxForms.sumOf { it.retirement401kCents }
+    val taxFormsBenefitsCents = yearTaxForms.sumOf { it.benefitsHsaCents }
+
     val projectedAdp = remember(adpStub, summary.cashIncomeItems) {
         adpStub?.let { stub ->
             FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(stub, summary.cashIncomeItems)
@@ -117,12 +127,23 @@ fun TotalCompContent(
     }
     val yearLabel = if (selectedYear == currentYear) "$selectedYear YTD" else "$selectedYear"
 
-    val effective401kCents = projectedAdp?.retirementCents?.takeIf { it > 0L } ?: summary.employee401kCents
+    // Priority for annual totals: imported W-2/1099 forms for that tax year > ADP Paystub > bank transaction sum
+    val hasTaxForms = yearTaxForms.isNotEmpty() && taxFormsGrossCents > 0L
+    val effective401kCents = when {
+        hasTaxForms && taxForms401kCents > 0L -> taxForms401kCents
+        projectedAdp != null && projectedAdp.retirementCents > 0L -> projectedAdp.retirementCents
+        else -> summary.employee401kCents
+    }
     val effectiveMatchCents = projectedAdp?.employerMatchCents?.takeIf { it > 0L } ?: summary.employerMatchCents
-    val effectiveTotalCompCents = if (projectedAdp != null && projectedAdp.grossCents > 0L) {
-        projectedAdp.totalCompWithMatchCents
-    } else {
-        summary.totalCompensationCents
+    val effectiveGrossOrCashCents = when {
+        hasTaxForms -> taxFormsGrossCents
+        projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents
+        else -> summary.cashIncomeCents
+    }
+    val effectiveTotalCompCents = when {
+        hasTaxForms -> taxFormsGrossCents + effectiveMatchCents
+        projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.totalCompWithMatchCents
+        else -> summary.totalCompensationCents
     }
     val combined401kCents = effective401kCents + effectiveMatchCents
     val irs401kLimitCents = if (selectedYear >= 2026) 2_450_000L else 2_350_000L
@@ -146,22 +167,29 @@ fun TotalCompContent(
             }
         }
 
-        // Import ADP Paystub PDF action bar
+        // Import ADP Paystub / W-2 / 1099 PDF action bar
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(onClick = onUploadAdpPaystub) {
-                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Import ADP Paystub PDF")
-                }
-                OutlinedButton(onClick = { showEditAdpDialog = true }) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit")
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(onClick = onUploadAdpPaystub) {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("ADP Paystub")
+                    }
+                    OutlinedButton(onClick = onUploadTaxForm) {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("W-2 / 1099")
+                    }
+                    TextButton(onClick = { showEditAdpDialog = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("Edit")
+                    }
                 }
             }
         }
@@ -179,10 +207,10 @@ fun TotalCompContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = if (adpStub != null && adpStub.grossYtdCents > 0L) {
-                            "Primary Total Compensation ($yearLabel • Gross + Match)"
-                        } else {
-                            "Primary Total Compensation ($yearLabel)"
+                        text = when {
+                            hasTaxForms -> "Total Compensation ($yearLabel • W-2 / 1099)"
+                            adpStub != null && adpStub.grossYtdCents > 0L -> "Primary Total Compensation ($yearLabel • Gross + Match)"
+                            else -> "Primary Total Compensation ($yearLabel)"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
@@ -208,15 +236,16 @@ fun TotalCompContent(
                     ) {
                         Column {
                             Text(
-                                text = if (adpStub != null && adpStub.grossYtdCents > 0L) "Gross Pay" else "Cash / Payroll",
+                                text = when {
+                                    hasTaxForms -> "W-2 / 1099 Gross"
+                                    adpStub != null && adpStub.grossYtdCents > 0L -> "Gross Pay"
+                                    else -> "Cash / Payroll"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                             )
                             Text(
-                                text = MoneyFormat.format(
-                                    if (projectedAdp != null && projectedAdp.grossCents > 0L) projectedAdp.grossCents else summary.cashIncomeCents,
-                                    wholeDollars = true,
-                                ),
+                                text = MoneyFormat.format(effectiveGrossOrCashCents, wholeDollars = true),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -278,6 +307,70 @@ fun TotalCompContent(
                                 progress = { irsProgress },
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Imported W-2 / 1099 Tax Forms Card for the selected year
+        if (yearTaxForms.isNotEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Imported W-2 / 1099 Totals ($selectedYear)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        AdpCategoryRow("Gross Wages / 1099 Income", taxFormsGrossCents, accentColor = null)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        AdpCategoryRow("Total Taxes Withheld", taxFormsTaxesCents, accentColor = CoralAlert)
+                        if (taxFormsBenefitsCents > 0L) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            AdpCategoryRow("HSA / Benefits (Box 12 W)", taxFormsBenefitsCents, accentColor = BenefitsBlue)
+                        }
+                        if (taxForms401kCents > 0L) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            AdpCategoryRow("401(k) Deferrals (Box 12 D/AA)", taxForms401kCents, accentColor = RetirementPurple)
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        yearTaxForms.forEach { form ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${form.formType} • ${form.payerName.ifBlank { form.fileName }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Gross: ${MoneyFormat.format(form.grossWagesCents, true)} • Taxes: ${MoneyFormat.format(form.totalTaxesCents, true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteTaxForm(form.id, "${form.formType} (${form.taxYear})") },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete ${form.formType}",
+                                        tint = CoralAlert,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

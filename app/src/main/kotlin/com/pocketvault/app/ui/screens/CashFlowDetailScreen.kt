@@ -65,9 +65,10 @@ fun CashFlowDetailScreen(
     val fullMonthFmt = remember { DateTimeFormatter.ofPattern("MMMM yyyy") }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 
-    val monthTxs = remember(state.transactions, state.categories, selectedMonth) {
+    val monthTxs = remember(state.transactions, state.categories, state.accounts, selectedMonth) {
         val raw = state.transactions.filter { tx ->
             !tx.isTransfer &&
+                !FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(acctMap[tx.accountId]) &&
                 YearMonth.from(tx.postedDate) == selectedMonth &&
                 catMap[tx.categoryId]?.isTransfer != true
         }

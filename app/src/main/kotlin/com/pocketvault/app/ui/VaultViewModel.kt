@@ -9,6 +9,8 @@ import com.pocketvault.app.data.PendingBatchImportPreview
 import com.pocketvault.app.data.VaultRepository
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.importer.AdpPaystubSummary
+import com.pocketvault.app.data.importer.TaxFormParser
+import com.pocketvault.app.data.importer.TaxFormSummary
 import com.pocketvault.app.data.model.AccountType
 import com.pocketvault.app.data.model.RuleMatchType
 import com.pocketvault.app.data.model.Transaction
@@ -171,32 +173,52 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val res = repository.previewImportBatch(files, accountId)
             _isBusy.value = false
             res.onSuccess { batch ->
-                // Auto-detect ADP Paystub PDFs even if picked via Vault -> Choose Files
-                val paystubFiles = batch.files.filter { file ->
-                    file.sourceType == com.pocketvault.app.data.model.ImportSourceType.PDF &&
-                        !file.rawPdfText.isNullOrBlank() &&
-                        (file.rows.isEmpty() || com.pocketvault.app.data.importer.AdpPaystubParser.looksLikePaystub(file.rawPdfText))
-                }
+                // Auto-detect W-2 / 1099 Tax Form PDFs and ADP Paystub PDFs even if picked via Vault -> Choose Files
+                val importedTaxForms = mutableListOf<TaxFormSummary>()
                 val importedStubs = mutableListOf<AdpPaystubSummary>()
-                for (pf in paystubFiles) {
-                    val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(
-                        rawText = pf.rawPdfText.orEmpty(),
-                        fileName = pf.fileName,
-                    )
-                    if (parsed.grossYtdCents > 0L || parsed.retirementYtdCents > 0L || parsed.employerMatchYtdCents > 0L) {
-                        repository.saveAdpPaystubSummary(parsed)
-                        importedStubs += parsed
+                val handledFileNames = mutableSetOf<String>()
+
+                for (file in batch.files) {
+                    if (file.sourceType != com.pocketvault.app.data.model.ImportSourceType.PDF || file.rawPdfText.isNullOrBlank()) {
+                        continue
+                    }
+                    val rawText = file.rawPdfText
+                    if (TaxFormParser.looksLikeTaxForm(rawText)) {
+                        val parsedForm = TaxFormParser.parseTaxFormText(rawText, file.fileName)
+                        if (parsedForm.grossWagesCents > 0L || parsedForm.totalTaxesCents > 0L || parsedForm.retirement401kCents > 0L) {
+                            repository.saveTaxFormSummary(parsedForm)
+                            importedTaxForms += parsedForm
+                            handledFileNames += file.fileName
+                            continue
+                        }
+                    }
+                    if (file.rows.isEmpty() || com.pocketvault.app.data.importer.AdpPaystubParser.looksLikePaystub(rawText)) {
+                        val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(
+                            rawText = rawText,
+                            fileName = file.fileName,
+                        )
+                        if (parsed.grossYtdCents > 0L || parsed.retirementYtdCents > 0L || parsed.employerMatchYtdCents > 0L) {
+                            repository.saveAdpPaystubSummary(parsed)
+                            importedStubs += parsed
+                            handledFileNames += file.fileName
+                        }
                     }
                 }
-                val remainingFiles = batch.files.filterNot { f ->
-                    importedStubs.any { it.fileName == f.fileName }
-                }
-                if (importedStubs.isNotEmpty() && remainingFiles.isEmpty()) {
-                    val latest = importedStubs.maxBy { it.year }
-                    _statusMessage.value = "Detected ADP Paystub! Imported ${latest.year} YTD breakdown into Wealth → Total Comp (Gross: ${com.pocketvault.app.ui.components.MoneyFormat.format(latest.grossYtdCents, true)})."
+                val remainingFiles = batch.files.filterNot { it.fileName in handledFileNames }
+                if (handledFileNames.isNotEmpty() && remainingFiles.isEmpty()) {
+                    _statusMessage.value = when {
+                        importedTaxForms.isNotEmpty() -> {
+                            val f = importedTaxForms.first()
+                            "Imported ${importedTaxForms.size} tax form(s) (${f.formType} ${f.taxYear}) into Wealth → Total Comp."
+                        }
+                        else -> {
+                            val latest = importedStubs.maxBy { it.year }
+                            "Detected ADP Paystub! Imported ${latest.year} YTD breakdown into Wealth → Total Comp (Gross: ${com.pocketvault.app.ui.components.MoneyFormat.format(latest.grossYtdCents, true)})."
+                        }
+                    }
                 } else {
-                    if (importedStubs.isNotEmpty()) {
-                        _statusMessage.value = "Imported ${importedStubs.size} ADP paystub(s) into Wealth → Total Comp."
+                    if (handledFileNames.isNotEmpty()) {
+                        _statusMessage.value = "Imported ${handledFileNames.size} paystub/tax form(s) into Wealth → Total Comp."
                     }
                     _pendingImport.value = batch.copy(files = remainingFiles)
                 }
@@ -386,6 +408,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.saveFinishProsAnnualComp(year, annualCompCents)
             _statusMessage.value = "Updated Finish Pros $year total compensation."
+        }
+    }
+
+    fun importTaxFormPdf(uri: Uri, fileName: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.importTaxFormPdf(uri, fileName)
+            _isBusy.value = false
+            res.onSuccess { form ->
+                _statusMessage.value = "Imported ${form.formType} (${form.taxYear}): ${com.pocketvault.app.ui.components.MoneyFormat.format(form.grossWagesCents, true)} gross, ${com.pocketvault.app.ui.components.MoneyFormat.format(form.totalTaxesCents, true)} taxes."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Could not parse W-2 / 1099 PDF."
+            }
+        }
+    }
+
+    fun deleteTaxForm(formId: String, label: String) {
+        viewModelScope.launch {
+            repository.deleteTaxForm(formId)
+            _statusMessage.value = "Removed $label."
         }
     }
 

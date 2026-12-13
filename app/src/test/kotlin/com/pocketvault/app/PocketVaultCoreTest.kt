@@ -455,6 +455,44 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun taxFormParserExtractsW2And1099TotalsForSubmittedYear() {
+        val sampleW2 = """
+            Form W-2 Wage and Tax Statement 2025
+            Employer's name, address, and ZIP code
+            ACME TECH INC
+            1 Wages, tips, other compensation 112,000.00
+            2 Federal income tax withheld 18,500.00
+            4 Social security tax withheld 7,900.00
+            5 Medicare wages and tips 130,000.00
+            6 Medicare tax withheld 1,885.00
+            12a D 18,000.00
+            12b W 4,150.00
+            17 State income tax 5,400.00
+        """.trimIndent()
+
+        val w2 = com.pocketvault.app.data.importer.TaxFormParser.parseTaxFormText(sampleW2, "w2_2025.pdf")
+        assertEquals("W-2", w2.formType)
+        assertEquals(2025, w2.taxYear)
+        assertEquals(13_000_000L, w2.grossWagesCents) // Box 5 Medicare wages includes 401k
+        assertEquals(1_800_000L, w2.retirement401kCents)
+        assertEquals(415_000L, w2.benefitsHsaCents)
+        assertEquals(3_368_500L, w2.totalTaxesCents)
+
+        val sample1099 = """
+            2025 Form 1099-NEC
+            PAYER'S name
+            FINISH PROS LLC
+            1 Nonemployee compensation 55,000.00
+            4 Federal income tax withheld 0.00
+        """.trimIndent()
+
+        val f1099 = com.pocketvault.app.data.importer.TaxFormParser.parseTaxFormText(sample1099, "1099nec_2025.pdf")
+        assertEquals("1099-NEC", f1099.formType)
+        assertEquals(2025, f1099.taxYear)
+        assertEquals(5_500_000L, f1099.grossWagesCents)
+    }
+
+    @Test
     fun accountTypeInferenceHandlesSavor529And401k() {
         assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
         assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))
