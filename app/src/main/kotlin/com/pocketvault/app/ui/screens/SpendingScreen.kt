@@ -80,6 +80,7 @@ fun SpendingScreen(
     selectedCategoryFilter: String? = null,
     onSelectCategoryFilter: (String?) -> Unit = {},
     scrollToTransactionsTick: Int = 0,
+    onConsumedScrollToTransactions: () -> Unit = {},
     onSelectTimeframe: (Timeframe) -> Unit,
     onRecategorize: (tx: Transaction, newCategoryId: String, createRule: Boolean, customPattern: String?) -> Unit,
     onSaveBudget: (categoryId: String, monthlyLimitCents: Long, alertThresholdPct: Int) -> Unit,
@@ -153,6 +154,7 @@ fun SpendingScreen(
             selectedCategoryFilter = selectedCategoryFilter,
             onSelectCategoryFilter = onSelectCategoryFilter,
             scrollToTransactionsTick = scrollToTransactionsTick,
+            onConsumedScrollToTransactions = onConsumedScrollToTransactions,
             onSelectTimeframe = onSelectTimeframe,
             onRecategorize = onRecategorize,
             onSaveCategory = onSaveCategory,
@@ -391,6 +393,7 @@ private fun SpendingBreakdownContent(
     selectedCategoryFilter: String?,
     onSelectCategoryFilter: (String?) -> Unit,
     scrollToTransactionsTick: Int,
+    onConsumedScrollToTransactions: () -> Unit,
     onSelectTimeframe: (Timeframe) -> Unit,
     onRecategorize: (tx: Transaction, newCategoryId: String, createRule: Boolean, customPattern: String?) -> Unit,
     onSaveCategory: (id: String?, name: String, colorHex: Long) -> Unit,
@@ -408,6 +411,7 @@ private fun SpendingBreakdownContent(
     LaunchedEffect(scrollToTransactionsTick) {
         if (scrollToTransactionsTick > 0) {
             listState.animateScrollToItem(transactionsHeaderIndex)
+            onConsumedScrollToTransactions()
         }
     }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }

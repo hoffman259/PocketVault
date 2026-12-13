@@ -444,6 +444,7 @@ private fun PocketVaultRoot(
                     selectedCategoryFilter = spendingCategoryFilter,
                     onSelectCategoryFilter = { spendingCategoryFilter = it },
                     scrollToTransactionsTick = scrollToTransactionsTick,
+                    onConsumedScrollToTransactions = { scrollToTransactionsTick = 0 },
                     onSelectTimeframe = { viewModel.selectTimeframe(it) },
                     onRecategorize = { tx, catId, createRule, pattern ->
                         viewModel.recategorizeTransaction(tx, catId, createRule, pattern)
