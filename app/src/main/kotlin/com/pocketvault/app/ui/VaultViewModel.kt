@@ -8,6 +8,7 @@ import com.pocketvault.app.PocketVaultApp
 import com.pocketvault.app.data.PendingBatchImportPreview
 import com.pocketvault.app.data.VaultRepository
 import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.importer.AdpPaystubSummary
 import com.pocketvault.app.data.model.AccountType
 import com.pocketvault.app.data.model.RuleMatchType
 import com.pocketvault.app.data.model.Transaction
@@ -321,6 +322,32 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val removed = repository.deleteImportBatch(batchId)
             _isBusy.value = false
             _statusMessage.value = "Removed '$fileName' ($removed transactions deleted)."
+        }
+    }
+
+    fun importAdpPaystubPdf(uri: Uri, fileName: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.importAdpPaystubPdf(uri, fileName)
+            _isBusy.value = false
+            res.onSuccess { p ->
+                _statusMessage.value = "Imported ${p.year} ADP paystub (Gross: ${com.pocketvault.app.ui.components.MoneyFormat.format(p.grossYtdCents, true)}, Match: ${com.pocketvault.app.ui.components.MoneyFormat.format(p.employerMatchYtdCents, true)})."
+            }.onFailure {
+                _statusMessage.value = it.message ?: "Could not parse ADP paystub PDF."
+            }
+        }
+    }
+
+    fun saveAdpPaystubSummary(summary: AdpPaystubSummary) {
+        viewModelScope.launch {
+            repository.saveAdpPaystubSummary(summary)
+            _statusMessage.value = "Saved ${summary.year} ADP paystub breakdown."
+        }
+    }
+
+    fun dismissMonthlyPaystubReminder() {
+        viewModelScope.launch {
+            repository.dismissMonthlyPaystubReminder()
         }
     }
 

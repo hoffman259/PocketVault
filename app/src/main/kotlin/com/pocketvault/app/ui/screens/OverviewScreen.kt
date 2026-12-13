@@ -62,6 +62,8 @@ fun OverviewScreen(
     onSyncSimpleFin: () -> Unit,
     onLoadSampleData: () -> Unit,
     onOpenRecurringHistory: (RecurringHistoryRequest) -> Unit = {},
+    onUploadAdpPaystub: () -> Unit = {},
+    onDismissPaystubReminder: () -> Unit = {},
 ) {
     val latestCashFlow = state.cashFlow.lastOrNull()
 
@@ -87,6 +89,40 @@ fun OverviewScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+            }
+        }
+
+        if (state.showMonthlyPaystubReminder && (state.accounts.isNotEmpty() || state.transactions.isNotEmpty())) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Monthly Paystub Reminder",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "New month — upload your latest ADP paystub PDF to update YTD Gross, Taxes, Benefits, Retirement, and Employer Match.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = onUploadAdpPaystub) {
+                                Text("Upload Paystub PDF")
+                            }
+                            OutlinedButton(onClick = onDismissPaystubReminder) {
+                                Text("Dismiss")
+                            }
+                        }
                     }
                 }
             }

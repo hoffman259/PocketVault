@@ -412,13 +412,26 @@ private fun SpendingBreakdownContent(
     }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
-    val uncategorizedCount = remember(state.transactions) {
-        state.transactions.count { it.categoryId == DefaultCategories.UNCATEGORIZED }
+    val today = remember { java.time.LocalDate.now() }
+    val timeframeStartDate = remember(state.selectedTimeframe, today) {
+        when (state.selectedTimeframe) {
+            Timeframe.MONTHLY -> today.withDayOfMonth(1)
+            Timeframe.QUARTERLY -> today.minusMonths(2).withDayOfMonth(1)
+            Timeframe.YEARLY -> today.minusMonths(11).withDayOfMonth(1)
+        }
+    }
+    val timeframeTransactions = remember(state.transactions, timeframeStartDate, today) {
+        state.transactions.filter { tx ->
+            !tx.postedDate.isBefore(timeframeStartDate) && !tx.postedDate.isAfter(today)
+        }
+    }
+    val uncategorizedCount = remember(timeframeTransactions) {
+        timeframeTransactions.count { it.categoryId == DefaultCategories.UNCATEGORIZED }
     }
 
-    val filteredTransactions = remember(state.transactions, selectedCategoryFilter, searchQuery, sortOrder) {
+    val filteredTransactions = remember(timeframeTransactions, selectedCategoryFilter, searchQuery, sortOrder) {
         val q = searchQuery.trim()
-        val matched = state.transactions
+        val matched = timeframeTransactions
             .filter { tx ->
                 val matchesCat = selectedCategoryFilter == null || tx.categoryId == selectedCategoryFilter
                 val matchesQuery = q.isEmpty() ||
@@ -631,6 +644,19 @@ private fun SpendingBreakdownContent(
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Timeframe.entries.forEach { tf ->
+                        FilterChip(
+                            selected = state.selectedTimeframe == tf,
+                            onClick = { onSelectTimeframe(tf) },
+                            label = { Text(tf.label) },
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -647,7 +673,7 @@ private fun SpendingBreakdownContent(
                     FilterChip(
                         selected = selectedCategoryFilter == null,
                         onClick = { onSelectCategoryFilter(null) },
-                        label = { Text("All (${state.transactions.size})") },
+                        label = { Text("All (${timeframeTransactions.size})") },
                     )
                     FilterChip(
                         selected = selectedCategoryFilter == DefaultCategories.UNCATEGORIZED,

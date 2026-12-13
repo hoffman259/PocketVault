@@ -5,6 +5,8 @@ import android.net.Uri
 import com.pocketvault.app.data.categorizer.OllamaClient
 import com.pocketvault.app.data.categorizer.RulesCategorizer
 import com.pocketvault.app.data.db.VaultDatabase
+import com.pocketvault.app.data.importer.AdpPaystubParser
+import com.pocketvault.app.data.importer.AdpPaystubSummary
 import com.pocketvault.app.data.importer.ColumnMapping
 import com.pocketvault.app.data.importer.CsvExcelParser
 import com.pocketvault.app.data.importer.ParsedRow
@@ -41,8 +43,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.UUID
 
 data class VaultState(
@@ -66,6 +71,8 @@ data class VaultState(
     val incomeForecast: MonthlyIncomeForecast = MonthlyIncomeForecast(),
     val budgetProgress: List<BudgetProgress> = emptyList(),
     val portfolio: PortfolioSummary = PortfolioSummary(0, 0, 0, 0, 0, 0, 0, 0, emptyList(), emptyList()),
+    val adpPaystubsByYear: Map<Int, AdpPaystubSummary> = emptyMap(),
+    val showMonthlyPaystubReminder: Boolean = false,
 ) {
     val isSimpleFinConnected: Boolean
         get() = !settings[VaultSettingsKeys.SIMPLEFIN_ACCESS_URL].isNullOrBlank()
@@ -274,6 +281,13 @@ class VaultRepository(private val appContext: Context) {
             categories = categories,
         )
 
+        val adpPaystubsByYear = parseAdpPaystubsJson(settings[VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES])
+        val currentYmStr = YearMonth.from(today).toString()
+        val lastUploadYm = settings[VaultSettingsKeys.LAST_PAYSTUB_UPLOAD_YM]
+        val dismissedReminderYm = settings[VaultSettingsKeys.DISMISSED_PAYSTUB_REMINDER_YM]
+        // Show the 1st-of-the-month reminder until a paystub is uploaded this month or dismissed for this month
+        val showPaystubReminder = lastUploadYm != currentYmStr && dismissedReminderYm != currentYmStr
+
         _state.value = VaultState(
             isInitialized = true,
             isUnlocked = true,
@@ -295,6 +309,8 @@ class VaultRepository(private val appContext: Context) {
             incomeForecast = incomeForecast,
             budgetProgress = budgetProgress,
             portfolio = portfolio,
+            adpPaystubsByYear = adpPaystubsByYear,
+            showMonthlyPaystubReminder = showPaystubReminder,
         )
     }
 
@@ -702,6 +718,55 @@ class VaultRepository(private val appContext: Context) {
         val deleted = database.deleteImportBatch(batchId)
         refreshState()
         deleted
+    }
+
+    private val paystubJson = Json { ignoreUnknownKeys = true }
+
+    private fun parseAdpPaystubsJson(raw: String?): Map<Int, AdpPaystubSummary> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            paystubJson.decodeFromString<List<AdpPaystubSummary>>(raw).associateBy { it.year }
+        }.getOrElse { emptyMap() }
+    }
+
+    suspend fun importAdpPaystubPdf(uri: Uri, fileName: String): Result<AdpPaystubSummary> =
+        withContext(Dispatchers.IO) {
+            val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+            runCatching {
+                val stream = appContext.contentResolver.openInputStream(uri)
+                    ?: error("Could not open paystub PDF")
+                val parsed = stream.use { AdpPaystubParser.extractAndParse(appContext, it, fileName) }
+                if (parsed.grossYtdCents == 0L && parsed.retirementYtdCents == 0L && parsed.employerMatchYtdCents == 0L) {
+                    error("Could not find Gross, Retirement, or Employer Match figures in '$fileName'. You can also enter them manually via Edit Numbers.")
+                }
+                val currentMap = parseAdpPaystubsJson(database.getSetting(VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES)).toMutableMap()
+                currentMap[parsed.year] = parsed
+                database.putSetting(
+                    VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES,
+                    paystubJson.encodeToString(currentMap.values.sortedByDescending { it.year }),
+                )
+                database.putSetting(VaultSettingsKeys.LAST_PAYSTUB_UPLOAD_YM, YearMonth.now().toString())
+                refreshState()
+                parsed
+            }
+        }
+
+    suspend fun saveAdpPaystubSummary(summary: AdpPaystubSummary) = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        val currentMap = parseAdpPaystubsJson(database.getSetting(VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES)).toMutableMap()
+        currentMap[summary.year] = summary
+        database.putSetting(
+            VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES,
+            paystubJson.encodeToString(currentMap.values.sortedByDescending { it.year }),
+        )
+        database.putSetting(VaultSettingsKeys.LAST_PAYSTUB_UPLOAD_YM, YearMonth.now().toString())
+        refreshState()
+    }
+
+    suspend fun dismissMonthlyPaystubReminder() = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext
+        database.putSetting(VaultSettingsKeys.DISMISSED_PAYSTUB_REMINDER_YM, YearMonth.now().toString())
+        refreshState()
     }
 
     suspend fun deleteCustomRule(ruleId: String) = withContext(Dispatchers.IO) {

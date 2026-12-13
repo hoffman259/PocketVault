@@ -391,6 +391,56 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun totalCompensationCombinesPayroll401kAndEmployerMatch() {
+        val accts = listOf(
+            Account("chk1", null, "360 Checking", "Capital One", AccountType.CHECKING, 100_000L),
+            Account("adp1", null, "401(k) Savings Plan", "ADP", AccountType.RETIREMENT, 15_000_000L),
+        )
+        val txs = listOf(
+            Transaction("p1", null, "fp1", "chk1", LocalDate.of(2026, 6, 5), 350_000L, "ADP Payroll", "ADP PAYROLL", DefaultCategories.INCOME),
+            Transaction("e1", null, "fe1", "adp1", LocalDate.of(2026, 6, 5), 85_000L, "Employee Pre-Tax Contribution", "Employee Pre-Tax 401k Deferral", DefaultCategories.INVESTMENTS),
+            Transaction("m1", null, "fm1", "adp1", LocalDate.of(2026, 6, 5), 35_000L, "Employer Match", "Company Match Contribution", DefaultCategories.INVESTMENTS),
+            Transaction("d1", null, "fd1", "adp1", LocalDate.of(2026, 6, 30), 12_000L, "Dividend Reinvestment", "Dividend Reinvest", DefaultCategories.INVESTMENTS),
+        )
+        val comp = FinanceAnalyticsEngine.computeTotalCompensation(txs, accts, DefaultCategories.all, 2026)
+        assertEquals(350_000L, comp.cashIncomeCents)
+        assertEquals(85_000L, comp.employee401kCents)
+        assertEquals(35_000L, comp.employerMatchCents)
+        assertEquals(470_000L, comp.totalCompensationCents)
+        assertEquals(1, comp.employee401kItems.size)
+        assertEquals(1, comp.employerMatchItems.size)
+    }
+
+    @Test
+    fun adpPaystubParserExtractsGrossTaxesBenefitsRetirementAndEmployerMatch() {
+        val sampleAdpText = """
+            ADP EARNINGS STATEMENT
+            Pay Date: 12/11/2026
+            Gross Pay            5,200.00   124,800.00
+            Federal Income Tax     810.00    19,440.00
+            Social Security Tax    322.40     7,737.60
+            Medicare Tax            75.40     1,809.60
+            NC State Income Tax    220.00     5,280.00
+            Medical Pre-Tax        185.00     4,440.00
+            Dental Pre-Tax          25.00       600.00
+            401(k) Pre-Tax         625.00    15,000.00
+            Other Benefits and Information
+            ADP RS employer match  260.00     6,240.00
+            Net Pay              2,902.20    70,492.80
+        """.trimIndent()
+
+        val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(sampleAdpText, "adp_dec.pdf")
+        assertEquals(2026, parsed.year)
+        assertEquals("2026-12-11", parsed.payDateIso)
+        assertEquals(12_480_000L, parsed.grossYtdCents)
+        assertEquals(3_426_720L, parsed.taxesYtdCents)
+        assertEquals(504_000L, parsed.benefitsYtdCents)
+        assertEquals(1_500_000L, parsed.retirementYtdCents)
+        assertEquals(624_000L, parsed.employerMatchYtdCents)
+        assertEquals(13_104_000L, parsed.totalCompWithMatchCents)
+    }
+
+    @Test
     fun accountTypeInferenceHandlesSavor529And401k() {
         assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
         assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))

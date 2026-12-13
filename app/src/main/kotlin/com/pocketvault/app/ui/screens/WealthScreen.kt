@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -23,11 +24,14 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,8 +47,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.importer.AdpPaystubSummary
+import com.pocketvault.app.data.importer.TransactionFingerprint
 import com.pocketvault.app.data.model.Account
 import com.pocketvault.app.data.model.AccountType
+import com.pocketvault.app.data.model.Transaction
+import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.ui.components.CashFlowBarChart
 import com.pocketvault.app.ui.components.DonutChart
 import com.pocketvault.app.ui.components.DonutSlice
@@ -162,16 +170,119 @@ private fun partitionAndSortAccounts(
     return sortChecking(checkingRaw) to sortInvestments(investRaw)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WealthScreen(
     state: VaultState,
+    selectedSubTab: Int = 0,
+    onSelectSubTab: (Int) -> Unit = {},
     onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit = { _, _ -> },
     onOpenCashFlowDetail: () -> Unit = {},
+    onUploadAdpPaystub: () -> Unit = {},
+    onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        PrimaryTabRow(selectedTabIndex = selectedSubTab) {
+            Tab(
+                selected = selectedSubTab == 0,
+                onClick = { onSelectSubTab(0) },
+                text = { Text("Wealth") },
+            )
+            Tab(
+                selected = selectedSubTab == 1,
+                onClick = { onSelectSubTab(1) },
+                text = { Text("Total Comp") },
+            )
+        }
+
+        if (selectedSubTab == 1) {
+            TotalCompContent(
+                state = state,
+                onUploadAdpPaystub = onUploadAdpPaystub,
+                onSaveAdpPaystub = onSaveAdpPaystub,
+            )
+            return
+        }
+
+        WealthOverviewContent(
+            state = state,
+            onSaveAccountLayout = onSaveAccountLayout,
+            onOpenCashFlowDetail = onOpenCashFlowDetail,
+        )
+    }
+}
+
+@Composable
+private fun WealthOverviewContent(
+    state: VaultState,
+    onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit,
+    onOpenCashFlowDetail: () -> Unit,
 ) {
     val portfolio = state.portfolio
     var editAccountsMode by remember { mutableStateOf(false) }
     var selectedWealthRange by remember { mutableStateOf(WealthChartRange.ALL) }
+    var selectedIncomeSourceKey by remember { mutableStateOf<String?>(null) }
+    var expandedIncomeSources by remember { mutableStateOf<Set<String>>(emptySet()) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
+    val currentYear = remember { LocalDate.now().year }
+    val incomeDateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
+
+    data class IncomeSourceGroup(
+        val key: String,
+        val displayName: String,
+        val transactions: List<Transaction>,
+        val totalCents: Long,
+        val totalsByYear: List<Pair<Int, Long>>,
+    )
+
+    val incomeGroups = remember(state.transactions, state.categories) {
+        val rawIncome = FinanceAnalyticsEngine.dedupeOverlappingTransactions(
+            state.transactions.filter { tx ->
+                !tx.isTransfer &&
+                    tx.amountCents > 0L &&
+                    catMap[tx.categoryId]?.isTransfer != true
+            },
+        )
+        val rawByKey = rawIncome
+            .groupBy { tx ->
+                FinanceAnalyticsEngine.recurringMerchantKey(tx)
+                    .ifEmpty { tx.merchant.lowercase().trim() }
+            }
+            .filterKeys { it.isNotEmpty() }
+            .entries
+            .sortedBy { it.key.length }
+
+        val merged = mutableListOf<Pair<MutableSet<String>, MutableList<Transaction>>>()
+        for ((key, txs) in rawByKey) {
+            val match = merged.firstOrNull { (keys, _) ->
+                keys.any { existing -> FinanceAnalyticsEngine.keysRepresentSameMerchant(existing, key) }
+            }
+            if (match != null) {
+                match.first.add(key)
+                match.second.addAll(txs)
+            } else {
+                merged += mutableSetOf(key) to txs.toMutableList()
+            }
+        }
+
+        merged.map { (keys, txs) ->
+            val sortedTxs = txs.sortedByDescending { it.postedDate }
+            val display = TransactionFingerprint.cleanMerchant(sortedTxs.first().merchant)
+            val byYear = sortedTxs
+                .groupBy { it.postedDate.year }
+                .entries
+                .sortedByDescending { it.key }
+                .map { (y, list) -> y to list.sumOf { it.amountCents } }
+            IncomeSourceGroup(
+                key = keys.first(),
+                displayName = display,
+                transactions = sortedTxs,
+                totalCents = sortedTxs.sumOf { it.amountCents },
+                totalsByYear = byYear,
+            )
+        }.sortedByDescending { it.totalCents }
+    }
     val (checkingAndSavingsAccounts, investmentAccounts) = remember(state.accounts, state.settings) {
         partitionAndSortAccounts(state.accounts, state.settings)
     }
@@ -363,6 +474,153 @@ fun WealthScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+        }
+
+        // Income by Source (Filterable with Yearly & YTD totals + entries below)
+        if (incomeGroups.isNotEmpty()) {
+            val visibleIncomeGroups = if (selectedIncomeSourceKey == null) {
+                incomeGroups
+            } else {
+                incomeGroups.filter { it.key == selectedIncomeSourceKey }
+            }
+
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Income by Source",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "inc_filter_all") {
+                                FilterChip(
+                                    selected = selectedIncomeSourceKey == null,
+                                    onClick = { selectedIncomeSourceKey = null },
+                                    label = { Text("All (${incomeGroups.size})") },
+                                )
+                            }
+                            items(incomeGroups, key = { "inc_chip_${it.key}" }) { grp ->
+                                FilterChip(
+                                    selected = selectedIncomeSourceKey == grp.key,
+                                    onClick = {
+                                        selectedIncomeSourceKey = if (selectedIncomeSourceKey == grp.key) null else grp.key
+                                    },
+                                    label = { Text(grp.displayName) },
+                                )
+                            }
+                        }
+
+                        visibleIncomeGroups.forEachIndexed { grpIdx, grp ->
+                            if (grpIdx > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = grp.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${grp.transactions.size} entries",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                // Yearly & YTD totals row
+                                grp.totalsByYear.forEach { (year, sumCents) ->
+                                    val yearLabel = if (year == currentYear) "$year YTD" else "$year Total"
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = yearLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            text = MoneyFormat.format(sumCents),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PositiveGreen,
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(2.dp))
+                                val showAllForGroup = selectedIncomeSourceKey != null || grp.key in expandedIncomeSources
+                                val displayedTxs = if (showAllForGroup) grp.transactions else grp.transactions.take(5)
+                                displayedTxs.forEach { tx ->
+                                    val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = tx.postedDate.format(incomeDateFmt),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            if (!acctLabel.isNullOrBlank()) {
+                                                Text(
+                                                    text = acctLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = MoneyFormat.formatSigned(tx.amountCents),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = PositiveGreen,
+                                        )
+                                    }
+                                }
+                                if (grp.transactions.size > 5 && selectedIncomeSourceKey == null) {
+                                    TextButton(
+                                        onClick = {
+                                            expandedIncomeSources = if (grp.key in expandedIncomeSources) {
+                                                expandedIncomeSources - grp.key
+                                            } else {
+                                                expandedIncomeSources + grp.key
+                                            }
+                                        },
+                                    ) {
+                                        Text(
+                                            if (grp.key in expandedIncomeSources) {
+                                                "Show fewer"
+                                            } else {
+                                                "Show all ${grp.transactions.size} entries"
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

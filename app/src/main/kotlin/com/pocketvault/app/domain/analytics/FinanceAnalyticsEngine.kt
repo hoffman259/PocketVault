@@ -113,6 +113,17 @@ data class MonthlyIncomeForecast(
     val upcomingPaychecks: List<AnticipatedPaycheck> = emptyList(),
 )
 
+data class TotalCompensationSummary(
+    val year: Int,
+    val cashIncomeCents: Long = 0L,
+    val employee401kCents: Long = 0L,
+    val employerMatchCents: Long = 0L,
+    val totalCompensationCents: Long = 0L,
+    val cashIncomeItems: List<Transaction> = emptyList(),
+    val employee401kItems: List<Transaction> = emptyList(),
+    val employerMatchItems: List<Transaction> = emptyList(),
+)
+
 enum class BudgetStatus {
     ON_TRACK,
     WARNING,
@@ -754,6 +765,129 @@ object FinanceAnalyticsEngine {
             anticipatedRemainingCents = anticipatedRemaining,
             anticipatedTotalCents = receivedSoFar + anticipatedRemaining,
             upcomingPaychecks = sortedUpcoming,
+        )
+    }
+
+    /**
+     * Computes annual Total Compensation = Cash / Payroll Income + Employee 401(k) Contributions + Employer Match
+     * for [year], separating ADP / 401(k) retirement account contributions into employee vs employer match lists.
+     */
+    fun computeTotalCompensation(
+        transactions: List<Transaction>,
+        accounts: List<Account>,
+        categories: List<Category>,
+        year: Int = LocalDate.now().year,
+    ): TotalCompensationSummary {
+        val catMap = categories.associateBy { it.id }
+        val acctMap = accounts.associateBy { it.id }
+
+        fun isRetirementAccount(acct: Account?): Boolean {
+            if (acct == null) return false
+            if (acct.type == com.pocketvault.app.data.model.AccountType.RETIREMENT) return true
+            val combined = "${acct.name} ${acct.institution}".lowercase()
+            return combined.contains("401k") ||
+                combined.contains("401(k)") ||
+                combined.contains("adp") ||
+                combined.contains("alight") ||
+                combined.contains("retirement")
+        }
+
+        val yearTxs = dedupeOverlappingTransactions(
+            transactions.filter { it.postedDate.year == year },
+        )
+
+        val matchKeywords = listOf(
+            "match",
+            "employer",
+            "company contrib",
+            "co contrib",
+            "safe harbor",
+            "profit sharing",
+            "er contrib",
+            "er match",
+            "firm contrib",
+        )
+        val employee401kKeywords = listOf(
+            "employee",
+            "deferral",
+            "pre-tax",
+            "pretax",
+            "before-tax",
+            "before tax",
+            "roth",
+            "401k",
+            "401(k)",
+            "ee contrib",
+            "salary",
+            "payroll",
+            "contribution",
+            "after-tax",
+            "after tax",
+        )
+        val nonContributionNoise = listOf(
+            "dividend",
+            "interest",
+            "fee",
+            "rebalance",
+            "exchange",
+            "gain",
+            "loss",
+            "distribution",
+            "withdrawal",
+            "loan",
+            "reinvest",
+            "transfer",
+        )
+
+        val cashItems = mutableListOf<Transaction>()
+        val employee401kItems = mutableListOf<Transaction>()
+        val employerMatchItems = mutableListOf<Transaction>()
+
+        for (tx in yearTxs) {
+            val acct = acctMap[tx.accountId]
+            val text = "${tx.merchant} ${tx.rawDescription} ${tx.notes}".lowercase()
+            val inRetirementAcct = isRetirementAccount(acct)
+
+            if (inRetirementAcct) {
+                val isNoise = nonContributionNoise.any { kw -> text.contains(kw) } &&
+                    matchKeywords.none { kw -> text.contains(kw) } &&
+                    !text.contains("contribution") &&
+                    !text.contains("deferral")
+                if (isNoise) continue
+
+                when {
+                    matchKeywords.any { kw -> text.contains(kw) } -> employerMatchItems += tx
+                    employee401kKeywords.any { kw -> text.contains(kw) } || tx.amountCents > 0L -> employee401kItems += tx
+                }
+            } else {
+                val isInvestmentAcct = acct?.type?.isInvestment == true
+                if (!isInvestmentAcct &&
+                    !tx.isTransfer &&
+                    tx.amountCents > 0L &&
+                    catMap[tx.categoryId]?.isTransfer != true
+                ) {
+                    cashItems += tx
+                }
+            }
+        }
+
+        val sortedCash = cashItems.sortedByDescending { it.postedDate }
+        val sortedEmp401k = employee401kItems.sortedByDescending { it.postedDate }
+        val sortedMatch = employerMatchItems.sortedByDescending { it.postedDate }
+
+        val cashTotal = sortedCash.sumOf { it.amountCents }
+        val emp401kTotal = sortedEmp401k.sumOf { abs(it.amountCents) }
+        val matchTotal = sortedMatch.sumOf { abs(it.amountCents) }
+
+        return TotalCompensationSummary(
+            year = year,
+            cashIncomeCents = cashTotal,
+            employee401kCents = emp401kTotal,
+            employerMatchCents = matchTotal,
+            totalCompensationCents = cashTotal + emp401kTotal + matchTotal,
+            cashIncomeItems = sortedCash,
+            employee401kItems = sortedEmp401k,
+            employerMatchItems = sortedMatch,
         )
     }
 

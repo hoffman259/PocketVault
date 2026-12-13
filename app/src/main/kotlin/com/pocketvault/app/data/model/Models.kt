@@ -157,6 +157,9 @@ object VaultSettingsKeys {
     const val IGNORED_RECURRING_MERCHANTS = "ignored_recurring_merchants"
     const val ACCOUNT_SORT_ORDER = "account_sort_order"
     const val ACCOUNT_GROUP_OVERRIDES = "account_group_overrides"
+    const val ADP_PAYSTUB_SUMMARIES = "adp_paystub_summaries"
+    const val LAST_PAYSTUB_UPLOAD_YM = "last_paystub_upload_ym"
+    const val DISMISSED_PAYSTUB_REMINDER_YM = "dismissed_paystub_reminder_ym"
 }
 
 object DefaultCategories {

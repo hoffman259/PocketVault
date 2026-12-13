@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
+import com.pocketvault.app.data.importer.TransactionFingerprint
 import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.domain.analytics.RecurringCadence
 import com.pocketvault.app.ui.components.MoneyFormat
@@ -66,31 +67,44 @@ fun RecurringHistoryScreen(
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 
-    val windowLabel = when (request.cadence) {
-        RecurringCadence.MONTHLY -> "Last 24 Months"
-        RecurringCadence.YEARLY -> "Last 5 Years"
-    }
+    val currentYear = remember { LocalDate.now().year }
 
     val historyTxs = remember(state.transactions, request) {
-        val cutoff = when (request.cadence) {
-            RecurringCadence.MONTHLY -> LocalDate.now().minusMonths(24)
-            RecurringCadence.YEARLY -> LocalDate.now().minusYears(5)
-        }
-        val targetKeys = (request.matchedMerchantKeys + request.merchantKey).filter { it.isNotBlank() }.toSet()
+        val targetKeys = (request.matchedMerchantKeys + request.merchantKey)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
         val matched = state.transactions
             .filter { tx ->
-                !tx.isTransfer &&
-                    tx.amountCents < 0L &&
-                    !tx.postedDate.isBefore(cutoff) &&
+                tx.amountCents < 0L &&
                     run {
-                        val txKey = FinanceAnalyticsEngine.recurringMerchantKey(tx)
-                        txKey.isNotEmpty() && targetKeys.any { target ->
-                            FinanceAnalyticsEngine.keysRepresentSameMerchant(txKey, target)
+                        val merchantKey = FinanceAnalyticsEngine.recurringMerchantKey(tx)
+                        val rawKey = TransactionFingerprint.canonicalMerchantKey(tx.rawDescription)
+                        val keysToCheck = listOf(merchantKey, rawKey).filter { it.isNotEmpty() }
+                        keysToCheck.any { k ->
+                            targetKeys.any { target ->
+                                FinanceAnalyticsEngine.keysRepresentSameMerchant(k, target)
+                            }
                         }
                     }
             }
         FinanceAnalyticsEngine.dedupeOverlappingTransactions(matched)
             .sortedByDescending { it.postedDate }
+    }
+
+    val yearlyGroups = remember(historyTxs) {
+        historyTxs
+            .groupBy { it.postedDate.year }
+            .entries
+            .sortedByDescending { it.key }
+    }
+
+    val windowLabel = if (yearlyGroups.isEmpty()) {
+        "All History"
+    } else if (yearlyGroups.size == 1) {
+        "${yearlyGroups.first().key}"
+    } else {
+        "${yearlyGroups.last().key}–${yearlyGroups.first().key}"
     }
 
     val latestAmt = historyTxs.firstOrNull()?.let { abs(it.amountCents) } ?: 0L
@@ -223,6 +237,29 @@ fun RecurringHistoryScreen(
                                 color = if (overallDelta > 0L) CoralAlert else PositiveGreen,
                             )
                         }
+                        if (yearlyGroups.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            yearlyGroups.forEach { (year, yearTxs) ->
+                                val yearSum = yearTxs.sumOf { abs(it.amountCents) }
+                                val label = if (year == currentYear) "$year YTD" else "$year Total"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "$label (${yearTxs.size} charges)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    )
+                                    Text(
+                                        text = MoneyFormat.format(yearSum),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -234,7 +271,7 @@ fun RecurringHistoryScreen(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Text(
-                            text = "No charges found for ${request.merchantName} in the $windowLabel.",
+                            text = "No charges found for ${request.merchantName}.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),
@@ -242,74 +279,94 @@ fun RecurringHistoryScreen(
                     }
                 }
             } else {
-                item {
-                    Text(
-                        text = "Previous Charges ($windowLabel)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                yearlyGroups.forEach { (year, yearTxs) ->
+                    val yearSum = yearTxs.sumOf { abs(it.amountCents) }
+                    val yearHeader = if (year == currentYear) "$year YTD" else "$year Total"
 
-                itemsIndexed(historyTxs, key = { _, tx -> tx.id }) { idx, tx ->
-                    val amount = abs(tx.amountCents)
-                    val olderTx = historyTxs.getOrNull(idx + 1)
-                    val deltaVsPrev = olderTx?.let { amount - abs(it.amountCents) }
-                    val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
-                    val catName = catMap[tx.categoryId]?.name ?: "Uncategorized"
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    ) {
+                    item(key = "year_hdr_$year") {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = tx.postedDate.format(dateFmt),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(catName)
-                                        if (!acctLabel.isNullOrBlank()) append(" • $acctLabel")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                if (tx.rawDescription.isNotBlank()) {
+                            Text(
+                                text = "$yearHeader (${yearTxs.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = MoneyFormat.format(yearSum),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
+                    itemsIndexed(yearTxs, key = { _, tx -> tx.id }) { _, tx ->
+                        val globalIdx = historyTxs.indexOfFirst { it.id == tx.id }
+                        val amount = abs(tx.amountCents)
+                        val olderTx = if (globalIdx >= 0) historyTxs.getOrNull(globalIdx + 1) else null
+                        val deltaVsPrev = olderTx?.let { amount - abs(it.amountCents) }
+                        val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
+                        val catName = catMap[tx.categoryId]?.name ?: "Uncategorized"
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = tx.rawDescription,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = tx.postedDate.format(dateFmt),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
+                                    Text(
+                                        text = buildString {
+                                            append(catName)
+                                            if (!acctLabel.isNullOrBlank()) append(" • $acctLabel")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (tx.rawDescription.isNotBlank()) {
+                                        Text(
+                                            text = tx.rawDescription,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = MoneyFormat.format(amount),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                if (deltaVsPrev != null && deltaVsPrev != 0L) {
-                                    val prevAmt = abs(olderTx.amountCents)
-                                    val pct = if (prevAmt > 0L) ((deltaVsPrev.toDouble() / prevAmt) * 100.0).roundToInt() else 0
+                                Spacer(Modifier.width(10.dp))
+                                Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "${MoneyFormat.formatSigned(deltaVsPrev)} (${if (pct > 0) "+$pct%" else "$pct%"})",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = MoneyFormat.format(amount),
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (deltaVsPrev > 0L) CoralAlert else PositiveGreen,
                                     )
-                                } else if (olderTx != null) {
-                                    Text(
-                                        text = "No change",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    if (deltaVsPrev != null && deltaVsPrev != 0L) {
+                                        val prevAmt = abs(olderTx.amountCents)
+                                        val pct = if (prevAmt > 0L) ((deltaVsPrev.toDouble() / prevAmt) * 100.0).roundToInt() else 0
+                                        Text(
+                                            text = "${MoneyFormat.formatSigned(deltaVsPrev)} (${if (pct > 0) "+$pct%" else "$pct%"})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (deltaVsPrev > 0L) CoralAlert else PositiveGreen,
+                                        )
+                                    } else if (olderTx != null) {
+                                        Text(
+                                            text = "No change",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 }
                             }
                         }

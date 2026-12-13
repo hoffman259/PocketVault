@@ -68,6 +68,7 @@ private enum class PocketTab(val label: String, val icon: ImageVector) {
 private data class NavDestination(
     val tab: Int,
     val spendingSubTab: Int = 0,
+    val wealthSubTab: Int = 0,
 )
 
 class MainActivity : FragmentActivity() {
@@ -183,6 +184,37 @@ private fun PocketVaultRoot(
         }
     }
 
+    val adpPaystubLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uri = result.data?.data
+            if (uri != null) {
+                viewModel.importAdpPaystubPdf(uri, resolveFileName(uri))
+            }
+        }
+    }
+
+    fun launchAdpPaystubPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+        }
+        runCatching {
+            adpPaystubLauncher.launch(intent)
+        }.onFailure {
+            val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            runCatching {
+                adpPaystubLauncher.launch(Intent.createChooser(fallback, "Choose ADP Paystub PDF"))
+            }.onFailure { err ->
+                viewModel.showMessage("Could not open PDF picker: ${err.message}")
+            }
+        }
+    }
+
     if (!state.isUnlocked) {
         VaultLockScreen(
             isInitialized = state.isInitialized,
@@ -213,15 +245,20 @@ private fun PocketVaultRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var spendingSubTab by remember { mutableIntStateOf(0) }
+    var wealthSubTab by remember { mutableIntStateOf(0) }
     var spendingCategoryFilter by remember { mutableStateOf<String?>(null) }
     var scrollToTransactionsTick by remember { mutableIntStateOf(0) }
     val navBackStack = remember { mutableStateListOf<NavDestination>() }
     var activeRecurringHistory by remember { mutableStateOf<RecurringHistoryRequest?>(null) }
     var showCashFlowDetail by remember { mutableStateOf(false) }
 
-    fun navigateTo(newTab: Int, newSpendingSubTab: Int = spendingSubTab) {
-        val current = NavDestination(selectedTab, spendingSubTab)
-        val target = NavDestination(newTab, newSpendingSubTab)
+    fun navigateTo(
+        newTab: Int,
+        newSpendingSubTab: Int = spendingSubTab,
+        newWealthSubTab: Int = wealthSubTab,
+    ) {
+        val current = NavDestination(selectedTab, spendingSubTab, wealthSubTab)
+        val target = NavDestination(newTab, newSpendingSubTab, newWealthSubTab)
         if (current != target) {
             navBackStack.add(current)
             if (navBackStack.size > 25) {
@@ -229,6 +266,7 @@ private fun PocketVaultRoot(
             }
             selectedTab = newTab
             spendingSubTab = newSpendingSubTab
+            wealthSubTab = newWealthSubTab
         }
     }
 
@@ -261,7 +299,8 @@ private fun PocketVaultRoot(
     val canNavigateBack = pendingImport != null ||
         navBackStack.isNotEmpty() ||
         selectedTab != 0 ||
-        spendingSubTab != 0
+        spendingSubTab != 0 ||
+        wealthSubTab != 0
 
     BackHandler(enabled = canNavigateBack) {
         when {
@@ -270,9 +309,13 @@ private fun PocketVaultRoot(
                 val prev = navBackStack.removeAt(navBackStack.lastIndex)
                 selectedTab = prev.tab
                 spendingSubTab = prev.spendingSubTab
+                wealthSubTab = prev.wealthSubTab
             }
             selectedTab == PocketTab.SPENDING.ordinal && spendingSubTab != 0 -> {
                 spendingSubTab = 0
+            }
+            selectedTab == PocketTab.WEALTH.ordinal && wealthSubTab != 0 -> {
+                wealthSubTab = 0
             }
             else -> {
                 selectedTab = 0
@@ -340,6 +383,8 @@ private fun PocketVaultRoot(
                     onSyncSimpleFin = { viewModel.syncSimpleFin() },
                     onLoadSampleData = { viewModel.loadSampleData() },
                     onOpenRecurringHistory = { activeRecurringHistory = it },
+                    onUploadAdpPaystub = { launchAdpPaystubPicker() },
+                    onDismissPaystubReminder = { viewModel.dismissMonthlyPaystubReminder() },
                 )
                 PocketTab.SPENDING -> SpendingScreen(
                     state = state,
@@ -366,8 +411,12 @@ private fun PocketVaultRoot(
                 )
                 PocketTab.WEALTH -> WealthScreen(
                     state = state,
+                    selectedSubTab = wealthSubTab,
+                    onSelectSubTab = { navigateTo(PocketTab.WEALTH.ordinal, newWealthSubTab = it) },
                     onSaveAccountLayout = { ids, groups -> viewModel.saveAccountLayout(ids, groups) },
                     onOpenCashFlowDetail = { showCashFlowDetail = true },
+                    onUploadAdpPaystub = { launchAdpPaystubPicker() },
+                    onSaveAdpPaystub = { viewModel.saveAdpPaystubSummary(it) },
                 )
                 PocketTab.VAULT -> VaultHubScreen(
                     state = state,
