@@ -1048,10 +1048,13 @@ object FinanceAnalyticsEngine {
         transactions: List<Transaction> = emptyList(),
         referenceDate: LocalDate = LocalDate.now(),
         categories: List<Category> = emptyList(),
+        marketPricesBySymbol: Map<String, Map<LocalDate, Double>> = emptyMap(),
+        adpPaystubsByYear: Map<Int, com.pocketvault.app.data.importer.AdpPaystubSummary> = emptyMap(),
+        taxFormsByYear: Map<Int, List<com.pocketvault.app.data.importer.TaxFormSummary>> = emptyMap(),
     ): PortfolioSummary {
         val catMap = categories.associateBy { it.id }
         val investmentAccountIds = accounts
-            .filter { it.type.isInvestment }
+            .filter { isInvestmentOrSchwabAccount(it) }
             .map { it.id }
             .toSet()
         val cashTotal = accounts
@@ -1080,62 +1083,60 @@ object FinanceAnalyticsEngine {
             }
             .sortedByDescending { it.totalCents }
 
+        if (accounts.isEmpty()) {
+            return PortfolioSummary(
+                netWorthCents = 0L,
+                totalAssetsCents = 0L,
+                totalLiabilitiesCents = 0L,
+                cashTotalCents = 0L,
+                investmentTotalCents = 0L,
+                debtTotalCents = 0L,
+                totalCostBasisCents = totalCostBasis,
+                totalGainLossCents = gainLoss,
+                allocation = allocation,
+                netWorthHistory = emptyList(),
+            )
+        }
+
         val accountTypeMap = accounts.associate { it.id to it.type }
         val activeAccountIds = accounts.map { it.id }.toSet()
-        // Carry forward / fill in missing accounts on any partial snapshot date so an account
-        // never disappears from historical net worth on days when only a subset of accounts synced.
-        val snapsByDate = snapshots
-            .filter { it.accountId in activeAccountIds }
+
+        fun signedBalance(accountId: String, rawCents: Long): Long =
+            if (accountTypeMap[accountId]?.isLiability == true) -abs(rawCents) else rawCents
+
+        // 1. Build per-account snapshot timelines (with carry-forward on partial snapshot dates)
+        val activeSnaps = snapshots.filter { it.accountId in activeAccountIds }
+        val snapsByDate = activeSnaps
             .groupBy { it.snapshotDate }
             .toSortedMap()
 
-        val latestKnownBalance = accounts.associate { acct ->
-            val signed = if (acct.type.isLiability) -abs(acct.balanceCents) else acct.balanceCents
-            acct.id to signed
+        val earliestSnapPerAcct = activeSnaps
+            .groupBy { it.accountId }
+            .mapValues { (acctId, list) ->
+                val first = list.minBy { it.snapshotDate }
+                signedBalance(acctId, first.balanceCents)
+            }
+
+        val snapshotTotalsByDate = linkedMapOf<LocalDate, Long>()
+        val anchorBalancePerAcct = accounts.associate { acct ->
+            val initial = earliestSnapPerAcct[acct.id] ?: signedBalance(acct.id, acct.balanceCents)
+            acct.id to initial
         }.toMutableMap()
 
-        val snapshotHistory = if (snapsByDate.isEmpty()) {
-            emptyList()
-        } else {
-            // Walk dates in ascending order, initializing any account not yet seen on earlier dates
-            // with its earliest snapshot (or current balance) so partial snapshot dates never drop wealth.
-            val earliestSnapPerAcct = snapshots
-                .filter { it.accountId in activeAccountIds }
-                .groupBy { it.accountId }
-                .mapValues { (acctId, list) ->
-                    val first = list.minBy { it.snapshotDate }
-                    if (accountTypeMap[acctId]?.isLiability == true) -abs(first.balanceCents) else first.balanceCents
-                }
-            val runningAcctBalances = accounts.associate { acct ->
-                val initial = earliestSnapPerAcct[acct.id]
-                    ?: if (acct.type.isLiability) -abs(acct.balanceCents) else acct.balanceCents
-                acct.id to initial
-            }.toMutableMap()
-
-            snapsByDate.map { (date, dateSnaps) ->
+        if (snapsByDate.isNotEmpty()) {
+            val running = anchorBalancePerAcct.toMutableMap()
+            for ((date, dateSnaps) in snapsByDate) {
                 dateSnaps.forEach { snap ->
-                    val signed = if (accountTypeMap[snap.accountId]?.isLiability == true) {
-                        -abs(snap.balanceCents)
-                    } else {
-                        snap.balanceCents
-                    }
-                    runningAcctBalances[snap.accountId] = signed
+                    running[snap.accountId] = signedBalance(snap.accountId, snap.balanceCents)
                 }
-                NetWorthPoint(date, runningAcctBalances.values.sum())
+                snapshotTotalsByDate[date] = running.values.sum()
             }
         }
+        snapshotTotalsByDate[referenceDate] = netWorth
 
-        val historyByDate = linkedMapOf<LocalDate, Long>()
-        snapshotHistory.forEach { historyByDate[it.date] = it.netWorthCents }
-        if (accounts.isNotEmpty()) {
-            // Ensure today's exact current net worth is always the final anchor point
-            historyByDate[referenceDate] = netWorth
-        }
+        val anchorDate = snapshotTotalsByDate.keys.minOrNull() ?: referenceDate
 
-        // Backfill daily net worth points backward from the earliest snapshot date across all
-        // deduplicated non-transfer cash-flow dates for high-granularity charting.
-        val anchorDate = historyByDate.keys.minOrNull() ?: referenceDate
-        val anchorNetWorth = historyByDate[anchorDate] ?: netWorth
+        // 2. Filter & deduplicate non-investment, non-transfer transactions before anchorDate
         val transferKeywords = listOf(
             "payment thank you",
             "autopay",
@@ -1149,8 +1150,25 @@ object FinanceAnalyticsEngine {
             "online transfer",
             "external transfer",
             "wire transfer",
+            "ach transfer",
+            "funds transfer",
+            "acct transfer",
+            "account transfer",
+            "xfer",
+            "schwab",
+            "charles schwab",
+            "vanguard",
+            "fidelity",
+            "529",
+            "collegebound",
+            "brightstart",
+            "capital one mobile",
+            "chase card",
+            "amex epayment",
+            "citi card",
+            "discover e-payment",
         )
-        val earlierTxs = dedupeOverlappingTransactions(
+        val earlierCashTxs = dedupeOverlappingTransactions(
             transactions.filter { tx ->
                 if (tx.isTransfer || !tx.postedDate.isBefore(anchorDate)) return@filter false
                 if (tx.accountId in investmentAccountIds) return@filter false
@@ -1159,26 +1177,217 @@ object FinanceAnalyticsEngine {
                 transferKeywords.none { kw -> text.contains(kw) }
             },
         )
-        if (earlierTxs.isNotEmpty() && accounts.isNotEmpty()) {
-            val netFlowByDate = earlierTxs
-                .groupBy { it.postedDate }
-                .mapValues { (_, txs) -> txs.sumOf { it.amountCents } }
 
-            val descendingDates = netFlowByDate.keys.sortedDescending()
-            var runningNetWorth = anchorNetWorth
-            for (txDate in descendingDates) {
-                val dayFlow = netFlowByDate[txDate] ?: 0L
-                // Balance at the end of txDate (before stepping back past txDate's flow)
-                if (txDate !in historyByDate) {
-                    historyByDate[txDate] = runningNetWorth
+        // 3. Prepare sorted market price trees for O(log N) floor lookup across weekends/holidays
+        val priceTrees: Map<String, java.util.TreeMap<LocalDate, Double>> = marketPricesBySymbol
+            .mapValues { (_, dateMap) -> java.util.TreeMap(dateMap) }
+        val benchmarkTree = priceTrees[com.pocketvault.app.data.sync.MarketHistoryClient.BENCHMARK_SYMBOL]
+
+        fun priceOnOrBefore(tree: java.util.TreeMap<LocalDate, Double>?, date: LocalDate): Double? {
+            if (tree == null || tree.isEmpty()) return null
+            return tree.floorEntry(date)?.value ?: tree.firstEntry()?.value
+        }
+
+        // Determine earliest date to chart: earliest transaction date (minus 1 day) or earliest snapshot,
+        // or if we have market prices for investments and no older transactions, up to 18 months of market history.
+        val earliestTxDate = earlierCashTxs.minOfOrNull { it.postedDate }?.minusDays(1)
+        val earliestMarketBackfill = if (earliestTxDate == null && investmentAccountIds.isNotEmpty() && benchmarkTree != null && benchmarkTree.isNotEmpty()) {
+            maxOf(benchmarkTree.firstKey(), referenceDate.minusMonths(18))
+        } else {
+            null
+        }
+        val startDate = listOfNotNull(anchorDate, earliestTxDate, earliestMarketBackfill).minOrNull() ?: anchorDate
+
+        // 4. Reconstruct daily Non-Investment (Cash & Debt) balance walking backward from anchorDate
+        val nonInvAnchorTotal = accounts
+            .filter { it.id !in investmentAccountIds }
+            .sumOf { anchorBalancePerAcct[it.id] ?: signedBalance(it.id, it.balanceCents) }
+
+        val cashFlowByDate = earlierCashTxs
+            .groupBy { it.postedDate }
+            .mapValues { (_, txs) -> txs.sumOf { it.amountCents } }
+
+        val dailyCashDebt = HashMap<LocalDate, Long>()
+        if (startDate.isBefore(anchorDate)) {
+            var runningCash = nonInvAnchorTotal
+            var cursor = anchorDate
+            dailyCashDebt[anchorDate] = runningCash
+            while (cursor.isAfter(startDate)) {
+                val prevDay = cursor.minusDays(1)
+                val flowOnCursor = cashFlowByDate[cursor] ?: 0L
+                // If cursor == anchorDate, anchor balance already reflects anchorDate's end-of-day,
+                // while earlierCashTxs only has dates strictly before anchorDate.
+                if (cursor.isBefore(anchorDate)) {
+                    runningCash -= flowOnCursor
                 }
-                runningNetWorth -= dayFlow
+                dailyCashDebt[prevDay] = runningCash
+                cursor = prevDay
             }
-            // Add one point just before the earliest transaction so the opening level is visible
-            val openingDate = descendingDates.last().minusDays(1)
-            if (openingDate !in historyByDate) {
-                historyByDate[openingDate] = runningNetWorth
+        } else {
+            dailyCashDebt[anchorDate] = nonInvAnchorTotal
+        }
+
+        // 5. Estimate daily 401(k) / retirement contributions (employee + employer match) from ADP paystubs & W-2s
+        //    so retirement accounts without individual holdings step down accurately as we walk backward.
+        fun isRetirementAccount(acct: Account): Boolean {
+            if (acct.type == com.pocketvault.app.data.model.AccountType.RETIREMENT) return true
+            val combined = "${acct.name} ${acct.institution}".lowercase()
+            return combined.contains("401k") ||
+                combined.contains("401(k)") ||
+                combined.contains("adp") ||
+                combined.contains("alight") ||
+                combined.contains("retirement")
+        }
+
+        val retirementAccountsNoHoldings = accounts.filter { acct ->
+            acct.id in investmentAccountIds &&
+                isRetirementAccount(acct) &&
+                holdings.none { it.accountId == acct.id }
+        }
+        val totalRetirementNoHoldingsBal = retirementAccountsNoHoldings
+            .sumOf { (anchorBalancePerAcct[it.id] ?: it.balanceCents).coerceAtLeast(0L) }
+
+        // Compute average daily retirement contribution (employee + match) per calendar year
+        val dailyRetirementContribByYear = mutableMapOf<Int, Double>()
+        val latestAdpStub = adpPaystubsByYear.values.maxByOrNull { it.year }
+        val adpMatchToEmpRatio = if (latestAdpStub != null && latestAdpStub.retirementYtdCents > 0L) {
+            (latestAdpStub.employerMatchYtdCents.toDouble() / latestAdpStub.retirementYtdCents.toDouble()).coerceIn(0.0, 1.5)
+        } else {
+            0.0
+        }
+
+        val coveredYears = (startDate.year..anchorDate.year).toList()
+        for (yr in coveredYears) {
+            val stub = adpPaystubsByYear[yr]
+            val forms = taxFormsByYear[yr].orEmpty()
+            val annualContribCents: Long = when {
+                stub != null && (stub.retirementYtdCents > 0L || stub.employerMatchYtdCents > 0L) -> {
+                    val stubDate = runCatching { LocalDate.parse(stub.payDateIso) }.getOrNull()
+                    val ytdTotal = stub.retirementYtdCents + stub.employerMatchYtdCents
+                    val daysElapsed = stubDate?.dayOfYear?.coerceAtLeast(14) ?: 365
+                    val daysInYear = if (java.time.Year.isLeap(yr.toLong())) 366 else 365
+                    // Annualize pace across the year so days before & after stubDate use the same true rate
+                    ((ytdTotal.toDouble() / daysElapsed.toDouble()) * daysInYear.toDouble()).toLong()
+                }
+                forms.any { it.retirement401kCents > 0L } -> {
+                    val emp401k = forms.sumOf { it.retirement401kCents }
+                    val estMatch = (emp401k * adpMatchToEmpRatio).toLong()
+                    emp401k + estMatch
+                }
+                else -> 0L
             }
+            if (annualContribCents > 0L) {
+                val daysInYear = if (java.time.Year.isLeap(yr.toLong())) 366.0 else 365.0
+                dailyRetirementContribByYear[yr] = annualContribCents.toDouble() / daysInYear
+            }
+        }
+
+        // 6. Reconstruct daily Investment account values before anchorDate using historical prices + 401(k) flow
+        val dailyInvestments = HashMap<LocalDate, Long>()
+        val holdingsByAccount = holdings.groupBy { it.accountId }
+        val invAnchorTotal = accounts
+            .filter { it.id in investmentAccountIds }
+            .sumOf { anchorBalancePerAcct[it.id] ?: signedBalance(it.id, it.balanceCents) }
+        dailyInvestments[anchorDate] = invAnchorTotal
+
+        if (startDate.isBefore(anchorDate) && investmentAccountIds.isNotEmpty()) {
+            // Initialize daily accumulators to 0
+            var initCursor = anchorDate.minusDays(1)
+            while (!initCursor.isBefore(startDate)) {
+                dailyInvestments[initCursor] = 0L
+                initCursor = initCursor.minusDays(1)
+            }
+
+            for (acct in accounts.filter { it.id in investmentAccountIds }) {
+                val acctAnchorBal = anchorBalancePerAcct[acct.id] ?: signedBalance(acct.id, acct.balanceCents)
+                val acctHoldings = holdingsByAccount[acct.id].orEmpty()
+
+                if (acctHoldings.isNotEmpty()) {
+                    val holdingsTotal = acctHoldings.sumOf { it.marketValueCents }
+                    val scaleFactor = if (holdingsTotal > acctAnchorBal && holdingsTotal > 0L) {
+                        acctAnchorBal.toDouble() / holdingsTotal.toDouble()
+                    } else {
+                        1.0
+                    }
+                    val uninvestedCash = (acctAnchorBal - (holdingsTotal * scaleFactor).toLong()).coerceAtLeast(0L)
+
+                    // Pre-resolve each holding's price tree & anchor price
+                    val resolvedHoldings = acctHoldings.map { h ->
+                        val isCash = com.pocketvault.app.data.sync.MarketHistoryClient.isCashOrMoneyMarket(
+                            h.symbol,
+                            h.name,
+                            h.assetClass,
+                        )
+                        val tree = if (isCash) {
+                            null
+                        } else {
+                            val normSym = com.pocketvault.app.data.sync.MarketHistoryClient.normalizeYahooSymbol(h.symbol)
+                            normSym?.let { priceTrees[it] } ?: benchmarkTree
+                        }
+                        val anchorPrice = priceOnOrBefore(tree, anchorDate)
+                        Triple((h.marketValueCents * scaleFactor), tree, anchorPrice)
+                    }
+
+                    var d = anchorDate.minusDays(1)
+                    while (!d.isBefore(startDate)) {
+                        var acctVal = uninvestedCash.toDouble()
+                        for ((scaledAnchorVal, tree, anchorPrice) in resolvedHoldings) {
+                            if (tree != null && anchorPrice != null && anchorPrice > 0.0) {
+                                val p = priceOnOrBefore(tree, d) ?: anchorPrice
+                                acctVal += scaledAnchorVal * (p / anchorPrice)
+                            } else {
+                                acctVal += scaledAnchorVal
+                            }
+                        }
+                        dailyInvestments[d] = (dailyInvestments[d] ?: 0L) + acctVal.toLong()
+                        d = d.minusDays(1)
+                    }
+                } else {
+                    // Investment / 401(k) / 529 account with no individual holdings:
+                    // Walk backward using SPY market benchmark + proportional 401(k) contributions
+                    val shareOfRetirement = if (acct in retirementAccountsNoHoldings && totalRetirementNoHoldingsBal > 0L) {
+                        acctAnchorBal.coerceAtLeast(0L).toDouble() / totalRetirementNoHoldingsBal.toDouble()
+                    } else {
+                        0.0
+                    }
+
+                    var runningBal = acctAnchorBal.toDouble()
+                    var d = anchorDate.minusDays(1)
+                    while (!d.isBefore(startDate)) {
+                        val nextDay = d.plusDays(1)
+                        val pNext = priceOnOrBefore(benchmarkTree, nextDay)
+                        val pCurr = priceOnOrBefore(benchmarkTree, d)
+                        val ratio = if (pCurr != null && pNext != null && pNext > 0.0) pCurr / pNext else 1.0
+                        val dailyContrib = (dailyRetirementContribByYear[nextDay.year] ?: 0.0) * shareOfRetirement
+                        runningBal = ((runningBal - dailyContrib) * ratio).coerceAtLeast(0.0)
+                        dailyInvestments[d] = (dailyInvestments[d] ?: 0L) + runningBal.toLong()
+                        d = d.minusDays(1)
+                    }
+                }
+            }
+        }
+
+        // 7. Assemble final daily history: reconstructed daily points before anchorDate + snapshot points on/after anchorDate
+        val historyByDate = linkedMapOf<LocalDate, Long>()
+        if (startDate.isBefore(anchorDate)) {
+            var d = startDate
+            while (d.isBefore(anchorDate)) {
+                val cashPart = dailyCashDebt[d] ?: nonInvAnchorTotal
+                val invPart = dailyInvestments[d] ?: invAnchorTotal
+                historyByDate[d] = cashPart + invPart
+                d = d.plusDays(1)
+            }
+        }
+        // Fill any gaps between anchorDate and referenceDate with carry-forward from snapshots
+        var snapCursor = anchorDate
+        var lastSnapVal = snapshotTotalsByDate[anchorDate] ?: netWorth
+        while (!snapCursor.isAfter(referenceDate)) {
+            val exact = snapshotTotalsByDate[snapCursor]
+            if (exact != null) {
+                lastSnapVal = exact
+            }
+            historyByDate[snapCursor] = lastSnapVal
+            snapCursor = snapCursor.plusDays(1)
         }
 
         val history = historyByDate.entries

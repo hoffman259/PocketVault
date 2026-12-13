@@ -27,6 +27,8 @@ import com.pocketvault.app.data.model.ImportSourceType
 import com.pocketvault.app.data.model.RuleMatchType
 import com.pocketvault.app.data.model.Transaction
 import com.pocketvault.app.data.model.VaultSettingsKeys
+import com.pocketvault.app.data.sync.CachedMarketHistory
+import com.pocketvault.app.data.sync.MarketHistoryClient
 import com.pocketvault.app.data.sync.SimpleFinClient
 import com.pocketvault.app.data.update.AppUpdateInfo
 import com.pocketvault.app.data.update.AppUpdater
@@ -124,6 +126,7 @@ class VaultRepository(private val appContext: Context) {
 
     val security = VaultSecurityManager(appContext)
     val simpleFinClient = SimpleFinClient()
+    val marketHistoryClient = MarketHistoryClient()
     val ollamaClient = OllamaClient()
     val appUpdater = AppUpdater()
 
@@ -287,6 +290,16 @@ class VaultRepository(private val appContext: Context) {
             ?.toSet()
             ?: emptySet()
 
+        val adpPaystubsByYear = parseAdpPaystubsJson(settings[VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES])
+        val taxFormsByYear = parseTaxFormsJson(settings[VaultSettingsKeys.TAX_FORM_SUMMARIES])
+            .groupBy { it.taxYear }
+        val cachedMarket = parseMarketHistoryJson(settings[VaultSettingsKeys.MARKET_HISTORY_CACHE])
+        val marketPricesBySymbol = cachedMarket.seriesBySymbol.mapValues { (_, dateStrMap) ->
+            dateStrMap.entries.mapNotNull { (iso, price) ->
+                runCatching { LocalDate.parse(iso) to price }.getOrNull()
+            }.toMap()
+        }
+
         val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(transactions, categories, tf, today, accounts)
         val recurring = FinanceAnalyticsEngine.detectRecurringCharges(
             transactions = transactions,
@@ -306,11 +319,11 @@ class VaultRepository(private val appContext: Context) {
             transactions = transactions,
             referenceDate = today,
             categories = categories,
+            marketPricesBySymbol = marketPricesBySymbol,
+            adpPaystubsByYear = adpPaystubsByYear,
+            taxFormsByYear = taxFormsByYear,
         )
 
-        val adpPaystubsByYear = parseAdpPaystubsJson(settings[VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES])
-        val taxFormsByYear = parseTaxFormsJson(settings[VaultSettingsKeys.TAX_FORM_SUMMARIES])
-            .groupBy { it.taxYear }
         val currentYmStr = YearMonth.from(today).toString()
         val lastUploadYm = settings[VaultSettingsKeys.LAST_PAYSTUB_UPLOAD_YM]
         val dismissedReminderYm = settings[VaultSettingsKeys.DISMISSED_PAYSTUB_REMINDER_YM]
@@ -466,6 +479,7 @@ class VaultRepository(private val appContext: Context) {
         )
         database.putSetting(VaultSettingsKeys.SIMPLEFIN_LAST_SYNC_MS, nowMs.toString())
         refreshState()
+        runCatching { refreshMarketHistory(force = false) }
 
         val oldestDate = payload.transactions.minOfOrNull { it.postedDate }
         return if (includeOldestDate && oldestDate != null) {
@@ -836,6 +850,80 @@ class VaultRepository(private val appContext: Context) {
             existing.entries.joinToString(";") { "${it.key}=${it.value}" },
         )
         refreshState()
+    }
+
+    private fun parseMarketHistoryJson(raw: String?): CachedMarketHistory {
+        if (raw.isNullOrBlank()) return CachedMarketHistory()
+        return runCatching {
+            paystubJson.decodeFromString<CachedMarketHistory>(raw)
+        }.getOrElse { CachedMarketHistory() }
+    }
+
+    /**
+     * Fetches daily historical market prices for current investment holdings + SPY benchmark
+     * (only public ticker symbols are queried; zero personal data leaves the device) and caches
+     * them encrypted in SQLCipher so Wealth Over Time accurately reflects historical market moves.
+     */
+    suspend fun refreshMarketHistory(force: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val accounts = database.getAllAccounts()
+            val hasInvestments = accounts.any { FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(it) }
+            if (!hasInvestments) {
+                refreshState()
+                return@runCatching "Recalculated net worth from accounts and transactions."
+            }
+            val holdings = database.getAllHoldings()
+            val transactions = database.getAllTransactions()
+            val today = LocalDate.now()
+            val earliestTx = transactions.minOfOrNull { it.postedDate }
+            val defaultStart = today.minusMonths(24)
+            val earliestFloor = today.minusYears(5)
+            val startDate = listOfNotNull(earliestTx?.minusDays(7), defaultStart)
+                .minOrNull()
+                ?.coerceAtLeast(earliestFloor)
+                ?: defaultStart
+
+            val symbols = holdings
+                .filterNot { MarketHistoryClient.isCashOrMoneyMarket(it.symbol, it.name, it.assetClass) }
+                .mapNotNull { MarketHistoryClient.normalizeYahooSymbol(it.symbol) }
+                .distinct()
+
+            val cached = parseMarketHistoryJson(database.getSetting(VaultSettingsKeys.MARKET_HISTORY_CACHE))
+            val cacheAgeMs = System.currentTimeMillis() - cached.fetchedAtEpochMs
+            val cacheFresh = cacheAgeMs in 0L..(12L * 3_600_000L)
+            val requiredSymbols = (symbols + MarketHistoryClient.BENCHMARK_SYMBOL).toSet()
+            val cacheHasAll = requiredSymbols.all { it in cached.seriesBySymbol }
+
+            if (!force && cacheFresh && cacheHasAll && cached.seriesBySymbol.isNotEmpty()) {
+                return@runCatching "Net worth history is already up to date."
+            }
+
+            val fetched = marketHistoryClient.fetchDailyHistory(
+                symbols = symbols,
+                startDate = startDate,
+                endDate = today,
+            )
+            if (fetched.isEmpty()) {
+                refreshState()
+                return@runCatching "Recalculated net worth from local data (could not reach market prices)."
+            }
+
+            val mergedSeries = cached.seriesBySymbol.toMutableMap()
+            for ((sym, dateMap) in fetched) {
+                mergedSeries[sym] = dateMap.entries.associate { (d, p) -> d.toString() to p }
+            }
+            val updatedCache = CachedMarketHistory(
+                fetchedAtEpochMs = System.currentTimeMillis(),
+                seriesBySymbol = mergedSeries,
+            )
+            database.putSetting(
+                VaultSettingsKeys.MARKET_HISTORY_CACHE,
+                paystubJson.encodeToString(updatedCache),
+            )
+            refreshState()
+            "Recalculated net worth using historical prices for ${fetched.size} symbol(s)."
+        }
     }
 
     private fun parseTaxFormsJson(raw: String?): List<TaxFormSummary> {

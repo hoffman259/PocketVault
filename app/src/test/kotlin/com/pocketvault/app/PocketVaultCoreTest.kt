@@ -522,4 +522,106 @@ class PocketVaultCoreTest {
         assertFalse(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.1.0", "1.1.0"))
         assertFalse(com.pocketvault.app.data.update.AppUpdater.isNewerVersion("v1.0.0", "1.1.0"))
     }
+
+    @Test
+    fun marketHistoryClientParsesYahooChartJsonAndNormalizesSymbols() {
+        val sample = """
+            {
+              "chart": {
+                "result": [
+                  {
+                    "timestamp": [1751328000, 1751414400],
+                    "indicators": {
+                      "quote": [{"close": [500.0, 510.0]}],
+                      "adjclose": [{"adjclose": [495.5, 505.5]}]
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = com.pocketvault.app.data.sync.MarketHistoryClient().parseYahooChartJson(sample)
+        assertEquals(2, parsed.size)
+        assertEquals(495.5, parsed[LocalDate.of(2025, 7, 1)]!!, 0.001)
+        assertEquals(505.5, parsed[LocalDate.of(2025, 7, 2)]!!, 0.001)
+
+        assertEquals("BRK-B", com.pocketvault.app.data.sync.MarketHistoryClient.normalizeYahooSymbol("brk.b"))
+        assertEquals(null, com.pocketvault.app.data.sync.MarketHistoryClient.normalizeYahooSymbol("SWVXX"))
+        assertEquals(null, com.pocketvault.app.data.sync.MarketHistoryClient.normalizeYahooSymbol("037833100"))
+        assertTrue(com.pocketvault.app.data.sync.MarketHistoryClient.isCashOrMoneyMarket("SWVXX", "Schwab Value Advantage"))
+        assertFalse(com.pocketvault.app.data.sync.MarketHistoryClient.isCashOrMoneyMarket("VTI", "Vanguard Total Stock"))
+    }
+
+    @Test
+    fun portfolioNetWorthReconstructsMarketPeakPullbackAnd401kContributions() {
+        val today = LocalDate.of(2026, 12, 13)
+        val peakDate = LocalDate.of(2026, 10, 15)
+        val startDate = LocalDate.of(2026, 7, 1)
+
+        val accounts = listOf(
+            Account("chk", null, "Checking", "Capital One", AccountType.CHECKING, 3_000_000L), // $30K
+            Account("brok", null, "Individual Brokerage", "Charles Schwab", AccountType.INVESTMENT, 20_000_000L), // $200K
+            Account("ret", null, "401k Plan", "ADP", AccountType.RETIREMENT, 20_000_000L), // $200K
+        )
+        val holdings = listOf(
+            com.pocketvault.app.data.model.Holding(
+                id = "h1",
+                accountId = "brok",
+                symbol = "VTI",
+                name = "Vanguard Total Stock ETF",
+                shares = 1000.0,
+                marketValueCents = 20_000_000L, // $200K today
+            ),
+        )
+        val txs = listOf(
+            Transaction("t1", null, "fp1", "chk", startDate, 500_000L, "Employer Payroll", "PAYROLL", DefaultCategories.INCOME),
+            Transaction("t2", null, "fp2", "chk", peakDate, -1_000_000L, "Schwab Transfer", "ACH SCHWAB BROKERAGE", DefaultCategories.TRANSFERS, isTransfer = true),
+        )
+        // Market rallied from 100 on Jul 1 -> 125 on Oct 15 -> pulled back to 100 on Dec 13
+        val prices = mapOf(
+            "VTI" to mapOf(
+                startDate.minusDays(2) to 100.0,
+                startDate to 100.0,
+                peakDate to 125.0,
+                today to 100.0,
+            ),
+            "SPY" to mapOf(
+                startDate.minusDays(2) to 100.0,
+                startDate to 100.0,
+                peakDate to 120.0,
+                today to 100.0,
+            ),
+        )
+        val adpStubs = mapOf(
+            2026 to com.pocketvault.app.data.importer.AdpPaystubSummary(
+                year = 2026,
+                payDateIso = "2026-12-01",
+                grossYtdCents = 15_000_000L,
+                retirementYtdCents = 2_000_000L,
+                employerMatchYtdCents = 1_000_000L,
+            ),
+        )
+
+        val summary = FinanceAnalyticsEngine.computePortfolioSummary(
+            accounts = accounts,
+            holdings = holdings,
+            snapshots = emptyList(),
+            transactions = txs,
+            referenceDate = today,
+            categories = DefaultCategories.all,
+            marketPricesBySymbol = prices,
+            adpPaystubsByYear = adpStubs,
+        )
+
+        assertEquals(43_000_000L, summary.netWorthCents) // $430K today
+        val peakPt = summary.netWorthHistory.first { it.date == peakDate }
+        val endPt = summary.netWorthHistory.last()
+        assertEquals(today, endPt.date)
+        assertEquals(43_000_000L, endPt.netWorthCents)
+        // Peak on Oct 15 should be significantly higher than Dec 13 ($430K) due to +25% VTI / +20% SPY peak
+        assertTrue("Expected Oct 15 peak > $500K, got ${peakPt.netWorthCents}", peakPt.netWorthCents > 50_000_000L)
+        // Jul 1 should be lower than Dec 13 due to 401k contributions accumulated over Jul-Dec
+        val startPt = summary.netWorthHistory.first { it.date == startDate }
+        assertTrue("Expected Jul 1 < Dec 13 due to 401k contributions, got ${startPt.netWorthCents}", startPt.netWorthCents < endPt.netWorthCents)
+    }
 }

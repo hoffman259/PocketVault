@@ -150,16 +150,35 @@ fun NetWorthLineChart(
     val lineColor = MaterialTheme.colorScheme.primary
     val fillColor = lineColor.copy(alpha = 0.24f)
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-    val spanDays = if (points.size >= 2) {
-        java.time.temporal.ChronoUnit.DAYS.between(points.first().date, points.last().date)
-    } else {
-        0L
-    }
+    val firstDate = points.first().date
+    val lastDate = points.last().date
+    val spanDays = java.time.temporal.ChronoUnit.DAYS.between(firstDate, lastDate).coerceAtLeast(0L)
     val dateFmt = remember(spanDays) {
         if (spanDays > 300L) DateTimeFormatter.ofPattern("M/d/yyyy") else DateTimeFormatter.ofPattern("MMM d")
     }
     val fullDateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
     var selectedIdx by remember(points) { mutableStateOf<Int?>(null) }
+
+    fun nearestIndexForX(x: Float, width: Float): Int {
+        if (points.size <= 1 || width <= 0f) return 0
+        if (spanDays <= 0L) {
+            val step = width / (points.size - 1).coerceAtLeast(1)
+            return (x / step).toInt().coerceIn(0, points.lastIndex)
+        }
+        val frac = (x / width).coerceIn(0f, 1f)
+        val targetDays = (frac * spanDays).toLong()
+        var bestIdx = 0
+        var bestDiff = Long.MAX_VALUE
+        for (i in points.indices) {
+            val d = java.time.temporal.ChronoUnit.DAYS.between(firstDate, points[i].date)
+            val diff = abs(d - targetDays)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
 
     val rawMin = points.minOf { it.netWorthCents }
     val rawMax = points.maxOf { it.netWorthCents }
@@ -249,23 +268,13 @@ fun NetWorthLineChart(
                     .padding(horizontal = 2.dp, vertical = 8.dp)
                     .pointerInput(points) {
                         detectTapGestures { offset ->
-                            if (points.size == 1) {
-                                selectedIdx = 0
-                            } else {
-                                val step = size.width.toFloat() / (points.size - 1).coerceAtLeast(1)
-                                val idx = (offset.x / step).toInt().coerceIn(0, points.lastIndex)
-                                selectedIdx = idx
-                            }
+                            selectedIdx = nearestIndexForX(offset.x, size.width.toFloat())
                         }
                     }
                     .pointerInput(points) {
                         detectHorizontalDragGestures { change, _ ->
                             change.consume()
-                            if (points.size > 1) {
-                                val step = size.width.toFloat() / (points.size - 1).coerceAtLeast(1)
-                                val idx = (change.position.x / step).toInt().coerceIn(0, points.lastIndex)
-                                selectedIdx = idx
-                            }
+                            selectedIdx = nearestIndexForX(change.position.x, size.width.toFloat())
                         }
                     },
             ) {
@@ -289,9 +298,13 @@ fun NetWorthLineChart(
                 val coords = if (points.size == 1) {
                     listOf(Offset(size.width / 2f, size.height / 2f))
                 } else {
-                    val stepX = size.width / (points.size - 1).coerceAtLeast(1)
                     points.mapIndexed { idx, pt ->
-                        val x = idx * stepX
+                        val x = if (spanDays > 0L) {
+                            val d = java.time.temporal.ChronoUnit.DAYS.between(firstDate, pt.date)
+                            (d.toFloat() / spanDays.toFloat()) * size.width
+                        } else {
+                            idx * (size.width / (points.size - 1).coerceAtLeast(1))
+                        }
                         val normY = ((pt.netWorthCents - minVal) / range).coerceIn(0f, 1f)
                         val y = size.height - (normY * size.height)
                         Offset(x, y)

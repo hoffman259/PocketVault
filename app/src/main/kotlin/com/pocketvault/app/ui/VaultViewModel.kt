@@ -74,14 +74,33 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _isBusy.value = true
             val ok = repository.unlockWithPassphrase(passphrase)
             _isBusy.value = false
-            if (!ok) onError("Incorrect passphrase")
+            if (!ok) {
+                onError("Incorrect passphrase")
+            } else {
+                viewModelScope.launch { repository.refreshMarketHistory(force = false) }
+            }
         }
     }
 
     fun unlockWithBiometrics(onError: (String) -> Unit) {
         viewModelScope.launch {
             val ok = repository.unlockWithBiometricKey()
-            if (!ok) onError("Could not unlock with biometrics. Use your passphrase.")
+            if (!ok) {
+                onError("Could not unlock with biometrics. Use your passphrase.")
+            } else {
+                viewModelScope.launch { repository.refreshMarketHistory(force = false) }
+            }
+        }
+    }
+
+    fun recalculateNetWorthHistory() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _statusMessage.value = "Recalculating net worth with historical market prices…"
+            val res = repository.refreshMarketHistory(force = true)
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Recalculation failed: ${it.message}" }
         }
     }
 

@@ -471,6 +471,7 @@ private fun PocketVaultRoot(
                     onMarkAsTransfer = { tx ->
                         viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
                     },
+                    onRecalculateNetWorth = { viewModel.recalculateNetWorthHistory() },
                 )
                 PocketTab.VAULT -> VaultHubScreen(
                     state = state,

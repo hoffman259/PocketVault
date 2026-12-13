@@ -162,6 +162,7 @@ object VaultSettingsKeys {
     const val DISMISSED_PAYSTUB_REMINDER_YM = "dismissed_paystub_reminder_ym"
     const val FINISH_PROS_ANNUAL_COMP = "finish_pros_annual_comp"
     const val TAX_FORM_SUMMARIES = "tax_form_summaries"
+    const val MARKET_HISTORY_CACHE = "market_history_cache"
 }
 
 object DefaultCategories {

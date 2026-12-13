@@ -186,6 +186,7 @@ fun WealthScreen(
     onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
+    onRecalculateNetWorth: () -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = selectedSubTab) {
@@ -219,6 +220,7 @@ fun WealthScreen(
             onSaveAccountLayout = onSaveAccountLayout,
             onOpenCashFlowDetail = onOpenCashFlowDetail,
             onMarkAsTransfer = onMarkAsTransfer,
+            onRecalculateNetWorth = onRecalculateNetWorth,
         )
     }
 }
@@ -229,6 +231,7 @@ private fun WealthOverviewContent(
     onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit,
     onOpenCashFlowDetail: () -> Unit,
     onMarkAsTransfer: (Transaction) -> Unit,
+    onRecalculateNetWorth: () -> Unit,
 ) {
     val portfolio = state.portfolio
     var editAccountsMode by remember { mutableStateOf(false) }
@@ -395,13 +398,21 @@ private fun WealthOverviewContent(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Wealth Over Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        if (trackingSinceText != null) {
-                            Text(
-                                text = trackingSinceText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Wealth Over Time", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (trackingSinceText != null) {
+                                Text(
+                                    text = trackingSinceText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = onRecalculateNetWorth,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("Recalculate", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     Spacer(Modifier.height(4.dp))
