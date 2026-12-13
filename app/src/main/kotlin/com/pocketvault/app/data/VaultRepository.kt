@@ -30,6 +30,7 @@ import com.pocketvault.app.domain.analytics.BudgetProgress
 import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
 import com.pocketvault.app.domain.analytics.IncreasingSpendAlert
 import com.pocketvault.app.domain.analytics.MonthlyCashFlow
+import com.pocketvault.app.domain.analytics.MonthlyIncomeForecast
 import com.pocketvault.app.domain.analytics.PortfolioSummary
 import com.pocketvault.app.domain.analytics.RecurringSummary
 import com.pocketvault.app.domain.analytics.SpendingBreakdown
@@ -62,6 +63,7 @@ data class VaultState(
     val recurringSummary: RecurringSummary = RecurringSummary(),
     val increasingAlerts: List<IncreasingSpendAlert> = emptyList(),
     val cashFlow: List<MonthlyCashFlow> = emptyList(),
+    val incomeForecast: MonthlyIncomeForecast = MonthlyIncomeForecast(),
     val budgetProgress: List<BudgetProgress> = emptyList(),
     val portfolio: PortfolioSummary = PortfolioSummary(0, 0, 0, 0, 0, 0, 0, 0, emptyList(), emptyList()),
 ) {
@@ -261,6 +263,7 @@ class VaultRepository(private val appContext: Context) {
         val alerts = FinanceAnalyticsEngine.detectIncreasingSpend(transactions, categories, today, accounts)
             .filterNot { it.id in dismissedIds }
         val cashFlow = FinanceAnalyticsEngine.computeMonthlyCashFlow(transactions, categories, 12, today)
+        val incomeForecast = FinanceAnalyticsEngine.forecastCurrentMonthIncome(transactions, categories, today)
         val budgetProgress = FinanceAnalyticsEngine.computeBudgetProgress(budgets, transactions, categories, today)
         val portfolio = FinanceAnalyticsEngine.computePortfolioSummary(
             accounts = accounts,
@@ -289,6 +292,7 @@ class VaultRepository(private val appContext: Context) {
             recurringSummary = recurring,
             increasingAlerts = alerts,
             cashFlow = cashFlow,
+            incomeForecast = incomeForecast,
             budgetProgress = budgetProgress,
             portfolio = portfolio,
         )

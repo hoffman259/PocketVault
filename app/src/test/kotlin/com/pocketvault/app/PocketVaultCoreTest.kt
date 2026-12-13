@@ -371,6 +371,26 @@ class PocketVaultCoreTest {
     }
 
     @Test
+    fun incomeForecastProjectsDualBiweeklyPayCyclesForRestOfMonth() {
+        val ref = LocalDate.of(2026, 12, 13)
+        val txs = listOf(
+            // Paycheck A: every 2 weeks on Fridays ($3,000) -> Nov 20, Dec 4 -> upcoming Dec 18
+            Transaction("pa1", null, "fpa1", "chk1", LocalDate.of(2026, 11, 20), 300_000L, "Employer A Payroll", "EMPLOYER A", DefaultCategories.INCOME),
+            Transaction("pa2", null, "fpa2", "chk1", LocalDate.of(2026, 12, 4), 300_000L, "Employer A Payroll", "EMPLOYER A", DefaultCategories.INCOME),
+            // Paycheck B: every 2 weeks on alternating Fridays ($2,500) -> Nov 27, Dec 11 -> upcoming Dec 25
+            Transaction("pb1", null, "fpb1", "chk1", LocalDate.of(2026, 11, 27), 250_000L, "Employer B Payroll", "EMPLOYER B", DefaultCategories.INCOME),
+            Transaction("pb2", null, "fpb2", "chk1", LocalDate.of(2026, 12, 11), 250_000L, "Employer B Payroll", "EMPLOYER B", DefaultCategories.INCOME),
+        )
+        val forecast = FinanceAnalyticsEngine.forecastCurrentMonthIncome(txs, DefaultCategories.all, ref)
+        assertEquals(550_000L, forecast.receivedSoFarCents)
+        assertEquals(550_000L, forecast.anticipatedRemainingCents)
+        assertEquals(1_100_000L, forecast.anticipatedTotalCents)
+        assertEquals(2, forecast.upcomingPaychecks.size)
+        assertEquals(LocalDate.of(2026, 12, 18), forecast.upcomingPaychecks[0].expectedDate)
+        assertEquals(LocalDate.of(2026, 12, 25), forecast.upcomingPaychecks[1].expectedDate)
+    }
+
+    @Test
     fun accountTypeInferenceHandlesSavor529And401k() {
         assertEquals(AccountType.CREDIT_CARD, SimpleFinClient.inferAccountType("Savor One", "Capital One", false))
         assertEquals(AccountType.INVESTMENT, SimpleFinClient.inferAccountType("College 529 Plan", "Charles Schwab", false))

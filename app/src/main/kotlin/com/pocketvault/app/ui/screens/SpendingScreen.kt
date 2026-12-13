@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -45,10 +46,13 @@ import androidx.compose.material3.TextButton
 import com.pocketvault.app.data.model.DefaultCategories
 import com.pocketvault.app.ui.theme.CoralAlert
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +77,9 @@ fun SpendingScreen(
     state: VaultState,
     selectedSubTab: Int,
     onSelectSubTab: (Int) -> Unit,
+    selectedCategoryFilter: String? = null,
+    onSelectCategoryFilter: (String?) -> Unit = {},
+    scrollToTransactionsTick: Int = 0,
     onSelectTimeframe: (Timeframe) -> Unit,
     onRecategorize: (tx: Transaction, newCategoryId: String, createRule: Boolean, customPattern: String?) -> Unit,
     onSaveBudget: (categoryId: String, monthlyLimitCents: Long, alertThresholdPct: Int) -> Unit,
@@ -143,6 +150,9 @@ fun SpendingScreen(
 
         SpendingBreakdownContent(
             state = state,
+            selectedCategoryFilter = selectedCategoryFilter,
+            onSelectCategoryFilter = onSelectCategoryFilter,
+            scrollToTransactionsTick = scrollToTransactionsTick,
             onSelectTimeframe = onSelectTimeframe,
             onRecategorize = onRecategorize,
             onSaveCategory = onSaveCategory,
@@ -378,16 +388,28 @@ private enum class TransactionSort(val label: String) {
 @Composable
 private fun SpendingBreakdownContent(
     state: VaultState,
+    selectedCategoryFilter: String?,
+    onSelectCategoryFilter: (String?) -> Unit,
+    scrollToTransactionsTick: Int,
     onSelectTimeframe: (Timeframe) -> Unit,
     onRecategorize: (tx: Transaction, newCategoryId: String, createRule: Boolean, customPattern: String?) -> Unit,
     onSaveCategory: (id: String?, name: String, colorHex: Long) -> Unit,
     onDeleteCategory: (id: String, name: String) -> Unit,
 ) {
-    var selectedCategoryFilter by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var sortOrder by remember { mutableStateOf(TransactionSort.DATE) }
     var editingTx by remember { mutableStateOf<Transaction?>(null) }
     var showManageCategories by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val hasTopMerchants = state.spendingBreakdown.topMerchants.isNotEmpty()
+    val transactionsHeaderIndex = if (hasTopMerchants) 4 else 2
+
+    LaunchedEffect(scrollToTransactionsTick) {
+        if (scrollToTransactionsTick > 0) {
+            listState.animateScrollToItem(transactionsHeaderIndex)
+        }
+    }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val uncategorizedCount = remember(state.transactions) {
@@ -416,6 +438,7 @@ private fun SpendingBreakdownContent(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -490,7 +513,13 @@ private fun SpendingBreakdownContent(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    selectedCategoryFilter = if (isSelected) null else item.category.id
+                                    val nextFilter = if (isSelected) null else item.category.id
+                                    onSelectCategoryFilter(nextFilter)
+                                    if (nextFilter != null) {
+                                        coroutineScope.launch {
+                                            listState.animateScrollToItem(transactionsHeaderIndex)
+                                        }
+                                    }
                                 }
                                 .padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -594,7 +623,7 @@ private fun SpendingBreakdownContent(
                     if (selectedCategoryFilter != null || searchQuery.isNotEmpty()) {
                         TextButton(
                             onClick = {
-                                selectedCategoryFilter = null
+                                onSelectCategoryFilter(null)
                                 searchQuery = ""
                             },
                         ) {
@@ -617,17 +646,19 @@ private fun SpendingBreakdownContent(
                 ) {
                     FilterChip(
                         selected = selectedCategoryFilter == null,
-                        onClick = { selectedCategoryFilter = null },
+                        onClick = { onSelectCategoryFilter(null) },
                         label = { Text("All (${state.transactions.size})") },
                     )
                     FilterChip(
                         selected = selectedCategoryFilter == DefaultCategories.UNCATEGORIZED,
                         onClick = {
-                            selectedCategoryFilter = if (selectedCategoryFilter == DefaultCategories.UNCATEGORIZED) {
-                                null
-                            } else {
-                                DefaultCategories.UNCATEGORIZED
-                            }
+                            onSelectCategoryFilter(
+                                if (selectedCategoryFilter == DefaultCategories.UNCATEGORIZED) {
+                                    null
+                                } else {
+                                    DefaultCategories.UNCATEGORIZED
+                                },
+                            )
                         },
                         label = { Text("Uncategorized ($uncategorizedCount)") },
                     )

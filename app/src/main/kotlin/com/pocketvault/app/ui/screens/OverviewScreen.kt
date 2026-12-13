@@ -28,12 +28,14 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +49,7 @@ import com.pocketvault.app.ui.components.MoneyFormat
 import com.pocketvault.app.ui.theme.AmberWarning
 import com.pocketvault.app.ui.theme.CoralAlert
 import com.pocketvault.app.ui.theme.PositiveGreen
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 @Composable
@@ -54,6 +57,7 @@ fun OverviewScreen(
     state: VaultState,
     onNavigateToAlerts: () -> Unit,
     onNavigateToSpending: () -> Unit,
+    onNavigateToSpendingCategory: (categoryId: String) -> Unit = { onNavigateToSpending() },
     onNavigateToVaultHub: () -> Unit,
     onSyncSimpleFin: () -> Unit,
     onLoadSampleData: () -> Unit,
@@ -225,6 +229,70 @@ fun OverviewScreen(
                                 )
                             }
                         }
+
+                        val forecast = state.incomeForecast
+                        if (forecast.anticipatedRemainingCents > 0L) {
+                            val anticipatedNet = forecast.anticipatedTotalCents - latestCashFlow.expenseCents
+                            val payDateFmt = remember { DateTimeFormatter.ofPattern("MMM d") }
+                            val datesSummary = forecast.upcomingPaychecks
+                                .map { it.expectedDate.format(payDateFmt) }
+                                .distinct()
+                                .joinToString(", ")
+
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "Anticipated Rest of Month",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "+${MoneyFormat.format(forecast.anticipatedRemainingCents, true)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PositiveGreen,
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "Anticipated Income",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = MoneyFormat.format(forecast.anticipatedTotalCents, true),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PositiveGreen,
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "Anticipated Net",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = MoneyFormat.formatSigned(anticipatedNet, true),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (anticipatedNet >= 0L) PositiveGreen else CoralAlert,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Based on ${forecast.upcomingPaychecks.size} upcoming biweekly paycheck${if (forecast.upcomingPaychecks.size == 1) "" else "s"} ($datesSummary)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -361,7 +429,9 @@ fun OverviewScreen(
             }
             items(state.spendingBreakdown.byCategory.take(4), key = { it.category.id }) { item ->
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigateToSpendingCategory(item.category.id) },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {

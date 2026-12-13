@@ -100,6 +100,19 @@ data class MonthlyCashFlow(
     val savingsRatePercent: Double,
 )
 
+data class AnticipatedPaycheck(
+    val source: String,
+    val expectedDate: LocalDate,
+    val expectedAmountCents: Long,
+)
+
+data class MonthlyIncomeForecast(
+    val receivedSoFarCents: Long = 0L,
+    val anticipatedRemainingCents: Long = 0L,
+    val anticipatedTotalCents: Long = 0L,
+    val upcomingPaychecks: List<AnticipatedPaycheck> = emptyList(),
+)
+
 enum class BudgetStatus {
     ON_TRACK,
     WARNING,
@@ -644,6 +657,104 @@ object FinanceAnalyticsEngine {
                 savingsRatePercent = savingsRate,
             )
         }
+    }
+
+    /**
+     * Detects active biweekly (14-day) pay cycles across all household income streams
+     * and forecasts anticipated remaining income + anticipated full-month income for [referenceDate]'s month.
+     */
+    fun forecastCurrentMonthIncome(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): MonthlyIncomeForecast {
+        val catMap = categories.associateBy { it.id }
+        val currentMonth = YearMonth.from(referenceDate)
+        val endOfMonth = currentMonth.atEndOfMonth()
+        val lookbackStart = referenceDate.minusDays(120)
+
+        val incomeTxs = dedupeOverlappingTransactions(
+            transactions.filter { tx ->
+                !tx.isTransfer &&
+                    tx.amountCents > 0L &&
+                    !tx.postedDate.isAfter(referenceDate) &&
+                    catMap[tx.categoryId]?.isTransfer != true
+            },
+        )
+
+        val receivedSoFar = incomeTxs
+            .filter { YearMonth.from(it.postedDate) == currentMonth }
+            .sumOf { it.amountCents }
+
+        val recentPayCandidates = incomeTxs.filter {
+            !it.postedDate.isBefore(lookbackStart) && it.amountCents >= 20_000L // >= $200
+        }
+
+        // Cluster by canonical merchant key + similar amount (within 12%) so two household members
+        // paid through different employers (or the same payroll provider with different paychecks)
+        // stay in distinct biweekly streams.
+        val streams = mutableListOf<MutableList<Transaction>>()
+        for (tx in recentPayCandidates.sortedBy { it.postedDate }) {
+            val txKey = recurringMerchantKey(tx)
+            val match = streams.firstOrNull { stream ->
+                val sample = stream.last()
+                val sampleKey = recurringMerchantKey(sample)
+                val keyMatches = txKey.isNotEmpty() && sampleKey.isNotEmpty() && (
+                    txKey == sampleKey ||
+                        (minOf(txKey.length, sampleKey.length) >= 5 && (txKey.startsWith(sampleKey) || sampleKey.startsWith(txKey)))
+                    )
+                val amtMatches = abs(tx.amountCents - sample.amountCents).toDouble() / sample.amountCents.toDouble() <= 0.12
+                keyMatches && amtMatches
+            }
+            if (match != null) {
+                match += tx
+            } else {
+                streams += mutableListOf(tx)
+            }
+        }
+
+        val upcoming = mutableListOf<AnticipatedPaycheck>()
+        for (stream in streams) {
+            if (stream.size < 2) continue
+            val sorted = stream.sortedBy { it.postedDate }
+            val latest = sorted.last()
+            val daysSinceLatest = java.time.temporal.ChronoUnit.DAYS.between(latest.postedDate, referenceDate)
+            if (daysSinceLatest > 35L) continue
+
+            val gaps = sorted.zipWithNext { a, b ->
+                java.time.temporal.ChronoUnit.DAYS.between(a.postedDate, b.postedDate)
+            }.filter { it > 0L }
+            if (gaps.isEmpty()) continue
+
+            val sortedGaps = gaps.sorted()
+            val medianGap = sortedGaps[sortedGaps.size / 2]
+            if (medianGap !in 12L..16L) continue
+
+            val recentAmounts = sorted.takeLast(3).map { it.amountCents }.sorted()
+            val expectedAmt = recentAmounts[recentAmounts.size / 2]
+            val sourceName = TransactionFingerprint.cleanMerchant(latest.merchant)
+
+            var nextDate = latest.postedDate.plusDays(14)
+            while (!nextDate.isAfter(endOfMonth)) {
+                if (!nextDate.isBefore(referenceDate) && YearMonth.from(nextDate) == currentMonth) {
+                    upcoming += AnticipatedPaycheck(
+                        source = sourceName,
+                        expectedDate = nextDate,
+                        expectedAmountCents = expectedAmt,
+                    )
+                }
+                nextDate = nextDate.plusDays(14)
+            }
+        }
+
+        val sortedUpcoming = upcoming.sortedBy { it.expectedDate }
+        val anticipatedRemaining = sortedUpcoming.sumOf { it.expectedAmountCents }
+        return MonthlyIncomeForecast(
+            receivedSoFarCents = receivedSoFar,
+            anticipatedRemainingCents = anticipatedRemaining,
+            anticipatedTotalCents = receivedSoFar + anticipatedRemaining,
+            upcomingPaychecks = sortedUpcoming,
+        )
     }
 
     fun computeBudgetProgress(

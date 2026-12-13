@@ -213,6 +213,8 @@ private fun PocketVaultRoot(
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var spendingSubTab by remember { mutableIntStateOf(0) }
+    var spendingCategoryFilter by remember { mutableStateOf<String?>(null) }
+    var scrollToTransactionsTick by remember { mutableIntStateOf(0) }
     val navBackStack = remember { mutableStateListOf<NavDestination>() }
     var activeRecurringHistory by remember { mutableStateOf<RecurringHistoryRequest?>(null) }
     var showCashFlowDetail by remember { mutableStateOf(false) }
@@ -326,6 +328,12 @@ private fun PocketVaultRoot(
                         navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 2)
                     },
                     onNavigateToSpending = {
+                        spendingCategoryFilter = null
+                        navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 0)
+                    },
+                    onNavigateToSpendingCategory = { categoryId ->
+                        spendingCategoryFilter = categoryId
+                        scrollToTransactionsTick++
                         navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = 0)
                     },
                     onNavigateToVaultHub = { navigateTo(PocketTab.VAULT.ordinal) },
@@ -337,6 +345,9 @@ private fun PocketVaultRoot(
                     state = state,
                     selectedSubTab = spendingSubTab,
                     onSelectSubTab = { navigateTo(PocketTab.SPENDING.ordinal, newSpendingSubTab = it) },
+                    selectedCategoryFilter = spendingCategoryFilter,
+                    onSelectCategoryFilter = { spendingCategoryFilter = it },
+                    scrollToTransactionsTick = scrollToTransactionsTick,
                     onSelectTimeframe = { viewModel.selectTimeframe(it) },
                     onRecategorize = { tx, catId, createRule, pattern ->
                         viewModel.recategorizeTransaction(tx, catId, createRule, pattern)
