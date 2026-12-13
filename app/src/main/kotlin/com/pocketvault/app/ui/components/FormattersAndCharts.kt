@@ -2,6 +2,7 @@ package com.pocketvault.app.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -146,22 +148,53 @@ fun NetWorthLineChart(
         return
     }
     val lineColor = MaterialTheme.colorScheme.primary
-    val fillColor = lineColor.copy(alpha = 0.14f)
-    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val fillColor = lineColor.copy(alpha = 0.24f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     val spanDays = if (points.size >= 2) {
         java.time.temporal.ChronoUnit.DAYS.between(points.first().date, points.last().date)
     } else {
         0L
     }
     val dateFmt = remember(spanDays) {
-        if (spanDays > 300L) DateTimeFormatter.ofPattern("MMM ''yy") else DateTimeFormatter.ofPattern("MMM d")
+        if (spanDays > 300L) DateTimeFormatter.ofPattern("M/d/yyyy") else DateTimeFormatter.ofPattern("MMM d")
     }
     val fullDateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
     var selectedIdx by remember(points) { mutableStateOf<Int?>(null) }
 
-    val minValLong = points.minOf { it.netWorthCents }
-    val maxValLong = points.maxOf { it.netWorthCents }
-    val midValLong = (minValLong + maxValLong) / 2L
+    val rawMin = points.minOf { it.netWorthCents }
+    val rawMax = points.maxOf { it.netWorthCents }
+    val rawSpan = (rawMax - rawMin).coerceAtLeast(10_000L)
+    // Choose a nice round Y-axis step so the 5 ticks read cleanly ($100K, $200K, $300K, ...)
+    val niceStepCents = remember(rawSpan) {
+        val target = rawSpan / 4.0
+        val candidates = listOf(
+            10_000L,      // $100
+            50_000L,      // $500
+            100_000L,     // $1K
+            250_000L,     // $2.5K
+            500_000L,     // $5K
+            1_000_000L,   // $10K
+            2_500_000L,   // $25K
+            5_000_000L,   // $50K
+            10_000_000L,  // $100K
+            25_000_000L,  // $250K
+            50_000_000L,  // $500K
+        )
+        candidates.firstOrNull { it >= target } ?: 100_000_000L
+    }
+    val axisMinLong = kotlin.math.floor(rawMin.toDouble() / niceStepCents).toLong() * niceStepCents
+    val axisMaxLong = (kotlin.math.ceil(rawMax.toDouble() / niceStepCents).toLong() * niceStepCents)
+        .coerceAtLeast(axisMinLong + niceStepCents * 4L)
+    val axisTicks = remember(axisMinLong, axisMaxLong) {
+        val step = (axisMaxLong - axisMinLong) / 4L
+        listOf(
+            axisMaxLong,
+            axisMaxLong - step,
+            axisMaxLong - step * 2L,
+            axisMaxLong - step * 3L,
+            axisMinLong,
+        )
+    }
 
     fun formatCompactAxis(cents: Long): String {
         val dollars = cents / 100.0
@@ -169,8 +202,8 @@ fun NetWorthLineChart(
         val sign = if (dollars < 0) "-" else ""
         return when {
             absD >= 1_000_000.0 -> "$sign$${"%.1f".format(absD / 1_000_000.0)}M"
-            absD >= 10_000.0 -> "$sign$${"%.0f".format(absD / 1_000.0)}k"
-            absD >= 1_000.0 -> "$sign$${"%.1f".format(absD / 1_000.0)}k"
+            absD >= 10_000.0 -> "$sign$${"%.0f".format(absD / 1_000.0)}K"
+            absD >= 1_000.0 -> "$sign$${"%.1f".format(absD / 1_000.0)}K"
             else -> MoneyFormat.format(cents, wholeDollars = true)
         }
     }
@@ -180,7 +213,7 @@ fun NetWorthLineChart(
         if (inspected != null) {
             Text(
                 text = "${inspected.date.format(fullDateFmt)}: ${MoneyFormat.format(inspected.netWorthCents, wholeDollars = true)}",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = lineColor,
                 modifier = Modifier.padding(bottom = 4.dp),
@@ -189,39 +222,31 @@ fun NetWorthLineChart(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(175.dp),
+                .height(210.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxHeight()
                     .width(56.dp)
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 6.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End,
             ) {
-                Text(
-                    text = formatCompactAxis(maxValLong),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = formatCompactAxis(midValLong),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = formatCompactAxis(minValLong),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                axisTicks.forEach { tick ->
+                    Text(
+                        text = formatCompactAxis(tick),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Spacer(Modifier.width(6.dp))
             Canvas(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                    .padding(horizontal = 2.dp, vertical = 8.dp)
                     .pointerInput(points) {
                         detectTapGestures { offset ->
                             if (points.size == 1) {
@@ -232,23 +257,34 @@ fun NetWorthLineChart(
                                 selectedIdx = idx
                             }
                         }
+                    }
+                    .pointerInput(points) {
+                        detectHorizontalDragGestures { change, _ ->
+                            change.consume()
+                            if (points.size > 1) {
+                                val step = size.width.toFloat() / (points.size - 1).coerceAtLeast(1)
+                                val idx = (change.position.x / step).toInt().coerceIn(0, points.lastIndex)
+                                selectedIdx = idx
+                            }
+                        }
                     },
             ) {
-                // Subtle horizontal reference gridlines aligned with Y-axis labels
-                listOf(0.08f, 0.5f, 0.92f).forEach { frac ->
+                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                // 5 dashed horizontal reference gridlines aligned with the 5 Y-axis ticks
+                listOf(0f, 0.25f, 0.5f, 0.75f, 1f).forEach { frac ->
                     val gy = size.height * frac
                     drawLine(
                         color = gridColor,
                         start = Offset(0f, gy),
                         end = Offset(size.width, gy),
                         strokeWidth = 1.dp.toPx(),
+                        pathEffect = dashEffect,
                     )
                 }
 
-                val minVal = minValLong.toFloat()
-                val maxVal = maxValLong.toFloat()
+                val minVal = axisMinLong.toFloat()
+                val maxVal = axisMaxLong.toFloat()
                 val range = (maxVal - minVal).coerceAtLeast(1f)
-                val usableH = (size.height - 24f).coerceAtLeast(1f)
 
                 val coords = if (points.size == 1) {
                     listOf(Offset(size.width / 2f, size.height / 2f))
@@ -256,8 +292,8 @@ fun NetWorthLineChart(
                     val stepX = size.width / (points.size - 1).coerceAtLeast(1)
                     points.mapIndexed { idx, pt ->
                         val x = idx * stepX
-                        val normY = if (maxVal == minVal) 0.5f else (pt.netWorthCents - minVal) / range
-                        val y = size.height - (normY * usableH) - 12f
+                        val normY = ((pt.netWorthCents - minVal) / range).coerceIn(0f, 1f)
+                        val y = size.height - (normY * size.height)
                         Offset(x, y)
                     }
                 }
@@ -274,29 +310,29 @@ fun NetWorthLineChart(
                         close()
                     }
                     drawPath(areaPath, color = fillColor)
-                    drawPath(linePath, color = lineColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+                    drawPath(linePath, color = lineColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
                 }
 
-                val showAllDots = coords.size <= 14
+                val showAllDots = coords.size <= 12
                 coords.forEachIndexed { idx, pt ->
                     val isSelected = selectedIdx == idx
                     if (isSelected) {
                         drawLine(
-                            color = lineColor.copy(alpha = 0.4f),
+                            color = lineColor.copy(alpha = 0.5f),
                             start = Offset(pt.x, 0f),
                             end = Offset(pt.x, size.height),
                             strokeWidth = 1.5.dp.toPx(),
                         )
-                        drawCircle(color = lineColor, radius = 6.dp.toPx(), center = pt)
-                    } else if (showAllDots || idx == 0 || idx == coords.lastIndex) {
-                        drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = pt)
+                        drawCircle(color = lineColor, radius = 5.5.dp.toPx(), center = pt)
+                    } else if (showAllDots) {
+                        drawCircle(color = lineColor, radius = 3.dp.toPx(), center = pt)
                     }
                 }
             }
         }
-        // Sample at most 5 evenly spaced X-axis labels aligned under the chart area
+        // Sample at most 4 evenly spaced X-axis labels aligned under the chart area
         val labelIndices = when {
-            points.size <= 5 -> points.indices.toList()
+            points.size <= 4 -> points.indices.toList()
             else -> listOf(0, points.lastIndex / 3, (points.lastIndex * 2) / 3, points.lastIndex).distinct()
         }
         Row(

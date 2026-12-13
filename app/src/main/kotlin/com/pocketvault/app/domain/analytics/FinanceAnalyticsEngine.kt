@@ -978,25 +978,59 @@ object FinanceAnalyticsEngine {
             .sortedByDescending { it.totalCents }
 
         val accountTypeMap = accounts.associate { it.id to it.type }
-        val snapshotHistory = snapshots
+        val activeAccountIds = accounts.map { it.id }.toSet()
+        // Carry forward / fill in missing accounts on any partial snapshot date so an account
+        // never disappears from historical net worth on days when only a subset of accounts synced.
+        val snapsByDate = snapshots
+            .filter { it.accountId in activeAccountIds }
             .groupBy { it.snapshotDate }
             .toSortedMap()
-            .map { (date, dateSnaps) ->
-                val nw = dateSnaps.sumOf { snap ->
-                    val type = accountTypeMap[snap.accountId]
-                    if (type?.isLiability == true) -abs(snap.balanceCents) else snap.balanceCents
+
+        val latestKnownBalance = accounts.associate { acct ->
+            val signed = if (acct.type.isLiability) -abs(acct.balanceCents) else acct.balanceCents
+            acct.id to signed
+        }.toMutableMap()
+
+        val snapshotHistory = if (snapsByDate.isEmpty()) {
+            emptyList()
+        } else {
+            // Walk dates in ascending order, initializing any account not yet seen on earlier dates
+            // with its earliest snapshot (or current balance) so partial snapshot dates never drop wealth.
+            val earliestSnapPerAcct = snapshots
+                .filter { it.accountId in activeAccountIds }
+                .groupBy { it.accountId }
+                .mapValues { (acctId, list) ->
+                    val first = list.minBy { it.snapshotDate }
+                    if (accountTypeMap[acctId]?.isLiability == true) -abs(first.balanceCents) else first.balanceCents
                 }
-                NetWorthPoint(date, nw)
+            val runningAcctBalances = accounts.associate { acct ->
+                val initial = earliestSnapPerAcct[acct.id]
+                    ?: if (acct.type.isLiability) -abs(acct.balanceCents) else acct.balanceCents
+                acct.id to initial
+            }.toMutableMap()
+
+            snapsByDate.map { (date, dateSnaps) ->
+                dateSnaps.forEach { snap ->
+                    val signed = if (accountTypeMap[snap.accountId]?.isLiability == true) {
+                        -abs(snap.balanceCents)
+                    } else {
+                        snap.balanceCents
+                    }
+                    runningAcctBalances[snap.accountId] = signed
+                }
+                NetWorthPoint(date, runningAcctBalances.values.sum())
             }
+        }
 
         val historyByDate = linkedMapOf<LocalDate, Long>()
         snapshotHistory.forEach { historyByDate[it.date] = it.netWorthCents }
-        if (accounts.isNotEmpty() && historyByDate.isEmpty()) {
+        if (accounts.isNotEmpty()) {
+            // Ensure today's exact current net worth is always the final anchor point
             historyByDate[referenceDate] = netWorth
         }
 
-        // Backfill earlier monthly net worth points from deduplicated non-transfer cash flow
-        // (excluding investment trades and internal transfers/CC payments that don't change net worth).
+        // Backfill daily net worth points backward from the earliest snapshot date across all
+        // deduplicated non-transfer cash-flow dates for high-granularity charting.
         val anchorDate = historyByDate.keys.minOrNull() ?: referenceDate
         val anchorNetWorth = historyByDate[anchorDate] ?: netWorth
         val transferKeywords = listOf(
@@ -1010,6 +1044,8 @@ object FinanceAnalyticsEngine {
             "transfer from",
             "internal transfer",
             "online transfer",
+            "external transfer",
+            "wire transfer",
         )
         val earlierTxs = dedupeOverlappingTransactions(
             transactions.filter { tx ->
@@ -1021,22 +1057,24 @@ object FinanceAnalyticsEngine {
             },
         )
         if (earlierTxs.isNotEmpty() && accounts.isNotEmpty()) {
-            val earliestTxMonth = YearMonth.from(earlierTxs.minOf { it.postedDate })
-            val anchorMonth = YearMonth.from(anchorDate)
-            val netFlowByMonth = earlierTxs
-                .groupBy { YearMonth.from(it.postedDate) }
+            val netFlowByDate = earlierTxs
+                .groupBy { it.postedDate }
                 .mapValues { (_, txs) -> txs.sumOf { it.amountCents } }
 
+            val descendingDates = netFlowByDate.keys.sortedDescending()
             var runningNetWorth = anchorNetWorth
-            var cursorMonth = anchorMonth
-            while (!cursorMonth.isBefore(earliestTxMonth)) {
-                val monthFlow = netFlowByMonth[cursorMonth] ?: 0L
-                runningNetWorth -= monthFlow
-                val prevMonthEnd = cursorMonth.minusMonths(1).atEndOfMonth()
-                if (prevMonthEnd.isBefore(anchorDate) && prevMonthEnd !in historyByDate) {
-                    historyByDate[prevMonthEnd] = runningNetWorth
+            for (txDate in descendingDates) {
+                val dayFlow = netFlowByDate[txDate] ?: 0L
+                // Balance at the end of txDate (before stepping back past txDate's flow)
+                if (txDate !in historyByDate) {
+                    historyByDate[txDate] = runningNetWorth
                 }
-                cursorMonth = cursorMonth.minusMonths(1)
+                runningNetWorth -= dayFlow
+            }
+            // Add one point just before the earliest transaction so the opening level is visible
+            val openingDate = descendingDates.last().minusDays(1)
+            if (openingDate !in historyByDate) {
+                historyByDate[openingDate] = runningNetWorth
             }
         }
 

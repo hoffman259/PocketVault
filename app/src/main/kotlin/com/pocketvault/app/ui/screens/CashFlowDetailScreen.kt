@@ -1,5 +1,6 @@
 package com.pocketvault.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,11 +52,13 @@ import kotlin.math.roundToInt
 fun CashFlowDetailScreen(
     state: VaultState,
     onBack: () -> Unit,
+    onMarkAsTransfer: (com.pocketvault.app.data.model.Transaction) -> Unit = {},
 ) {
     val monthsDescending = remember(state.cashFlow) { state.cashFlow.reversed() }
     var selectedMonth by remember(monthsDescending) {
         mutableStateOf(monthsDescending.firstOrNull()?.month ?: YearMonth.now())
     }
+    var transferCandidate by remember { mutableStateOf<com.pocketvault.app.data.model.Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val chipFmt = remember { DateTimeFormatter.ofPattern("MMM ''yy") }
@@ -211,7 +216,9 @@ fun CashFlowDetailScreen(
                 items(incomeItems, key = { "inc_${it.id}" }) { tx ->
                     val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { transferCandidate = tx },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Row(
@@ -281,7 +288,9 @@ fun CashFlowDetailScreen(
                     val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
                     val catName = catMap[tx.categoryId]?.name ?: "Uncategorized"
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { transferCandidate = tx },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     ) {
                         Row(
@@ -325,5 +334,29 @@ fun CashFlowDetailScreen(
                 }
             }
         }
+    }
+
+    val txToTransfer = transferCandidate
+    if (txToTransfer != null) {
+        AlertDialog(
+            onDismissRequest = { transferCandidate = null },
+            title = { Text("Mark as Internal Transfer?") },
+            text = {
+                Text(
+                    "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Cash Flow? Its value will automatically stay included in your historical Net Worth from the beginning of recorded time.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onMarkAsTransfer(txToTransfer)
+                        transferCandidate = null
+                    },
+                ) { Text("Mark as Transfer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { transferCandidate = null }) { Text("Cancel") }
+            },
+        )
     }
 }

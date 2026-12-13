@@ -292,6 +292,9 @@ private fun PocketVaultRoot(
         CashFlowDetailScreen(
             state = state,
             onBack = { showCashFlowDetail = false },
+            onMarkAsTransfer = { tx ->
+                viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
+            },
         )
         return
     }
@@ -417,6 +420,9 @@ private fun PocketVaultRoot(
                     onOpenCashFlowDetail = { showCashFlowDetail = true },
                     onUploadAdpPaystub = { launchAdpPaystubPicker() },
                     onSaveAdpPaystub = { viewModel.saveAdpPaystubSummary(it) },
+                    onMarkAsTransfer = { tx ->
+                        viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
+                    },
                 )
                 PocketTab.VAULT -> VaultHubScreen(
                     state = state,

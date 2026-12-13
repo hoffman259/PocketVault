@@ -1,6 +1,7 @@
 package com.pocketvault.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ fun TotalCompContent(
     state: VaultState,
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    onMarkAsTransfer: (Transaction) -> Unit = {},
 ) {
     val currentYear = remember { LocalDate.now().year }
     val availableYears = remember(state.transactions, state.adpPaystubsByYear, currentYear) {
@@ -75,6 +77,7 @@ fun TotalCompContent(
     var selectedYear by remember(availableYears) { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
     var showAllCashItems by remember { mutableStateOf(false) }
     var showEditAdpDialog by remember { mutableStateOf(false) }
+    var transferCandidate by remember { mutableStateOf<Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
 
@@ -429,6 +432,7 @@ fun TotalCompContent(
                     tx = tx,
                     accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
                     dateFmt = dateFmt,
+                    onClick = { transferCandidate = tx },
                 )
             }
             if (summary.cashIncomeItems.size > 8) {
@@ -445,6 +449,30 @@ fun TotalCompContent(
                 }
             }
         }
+    }
+
+    val txToTransfer = transferCandidate
+    if (txToTransfer != null) {
+        AlertDialog(
+            onDismissRequest = { transferCandidate = null },
+            title = { Text("Mark as Internal Transfer?") },
+            text = {
+                Text(
+                    "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Income and Total Comp? Its value will stay included in your historical Net Worth from the beginning of recorded time.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onMarkAsTransfer(txToTransfer)
+                        transferCandidate = null
+                    },
+                ) { Text("Mark as Transfer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { transferCandidate = null }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showEditAdpDialog) {
@@ -573,9 +601,12 @@ private fun CompEntryCard(
     tx: Transaction,
     accountLabel: String?,
     dateFmt: DateTimeFormatter,
+    onClick: (() -> Unit)? = null,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {
         Row(

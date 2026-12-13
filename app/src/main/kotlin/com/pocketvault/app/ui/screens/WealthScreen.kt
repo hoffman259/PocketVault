@@ -22,7 +22,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -180,6 +182,7 @@ fun WealthScreen(
     onOpenCashFlowDetail: () -> Unit = {},
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    onMarkAsTransfer: (Transaction) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(selectedTabIndex = selectedSubTab) {
@@ -200,6 +203,7 @@ fun WealthScreen(
                 state = state,
                 onUploadAdpPaystub = onUploadAdpPaystub,
                 onSaveAdpPaystub = onSaveAdpPaystub,
+                onMarkAsTransfer = onMarkAsTransfer,
             )
             return
         }
@@ -208,6 +212,7 @@ fun WealthScreen(
             state = state,
             onSaveAccountLayout = onSaveAccountLayout,
             onOpenCashFlowDetail = onOpenCashFlowDetail,
+            onMarkAsTransfer = onMarkAsTransfer,
         )
     }
 }
@@ -217,12 +222,14 @@ private fun WealthOverviewContent(
     state: VaultState,
     onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit,
     onOpenCashFlowDetail: () -> Unit,
+    onMarkAsTransfer: (Transaction) -> Unit,
 ) {
     val portfolio = state.portfolio
     var editAccountsMode by remember { mutableStateOf(false) }
     var selectedWealthRange by remember { mutableStateOf(WealthChartRange.ALL) }
     var selectedIncomeSourceKey by remember { mutableStateOf<String?>(null) }
     var expandedIncomeSources by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var transferCandidateTx by remember { mutableStateOf<Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val catMap = remember(state.categories) { state.categories.associateBy { it.id } }
     val currentYear = remember { LocalDate.now().year }
@@ -501,6 +508,11 @@ private fun WealthOverviewContent(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        Text(
+                            text = "Tap any entry to mark it as an internal transfer (removes it from income & keeps its value in historical net worth).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             item(key = "inc_filter_all") {
                                 FilterChip(
@@ -574,7 +586,8 @@ private fun WealthOverviewContent(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 3.dp),
+                                            .clickable { transferCandidateTx = tx }
+                                            .padding(vertical = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -824,6 +837,30 @@ private fun WealthOverviewContent(
                 }
             }
         }
+    }
+
+    val txToTransfer = transferCandidateTx
+    if (txToTransfer != null) {
+        AlertDialog(
+            onDismissRequest = { transferCandidateTx = null },
+            title = { Text("Mark as Internal Transfer?") },
+            text = {
+                Text(
+                    "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Income? Its value will automatically stay included in your historical Net Worth from the beginning of recorded time.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onMarkAsTransfer(txToTransfer)
+                        transferCandidateTx = null
+                    },
+                ) { Text("Mark as Transfer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { transferCandidateTx = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 
