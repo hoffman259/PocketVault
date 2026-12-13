@@ -74,6 +74,7 @@ fun TotalCompContent(
     onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
+    onMarkAsShoppingReturn: (Transaction) -> Unit = {},
     onSearch401kHistory: (year: Int) -> Unit = {},
 ) {
     val currentYear = remember { LocalDate.now().year }
@@ -729,19 +730,34 @@ fun TotalCompContent(
     if (txToTransfer != null) {
         AlertDialog(
             onDismissRequest = { transferCandidate = null },
-            title = { Text("Mark as Internal Transfer?") },
+            title = { Text("Reclassify Income Item") },
             text = {
-                Text(
-                    "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Income and Total Comp? Its value will stay included in your historical Net Worth from the beginning of recorded time.",
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Choose how to handle '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}):",
+                    )
+                    Text(
+                        text = "• Shopping Return: removes from Income & Total Comp and reduces your Shopping spend.\n• Internal Transfer: removes from Income & Total Comp while keeping Net Worth intact.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        onMarkAsTransfer(txToTransfer)
-                        transferCandidate = null
-                    },
-                ) { Text("Mark as Transfer") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            onMarkAsShoppingReturn(txToTransfer)
+                            transferCandidate = null
+                        },
+                    ) { Text("Shopping Return") }
+                    TextButton(
+                        onClick = {
+                            onMarkAsTransfer(txToTransfer)
+                            transferCandidate = null
+                        },
+                    ) { Text("Transfer") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { transferCandidate = null }) { Text("Cancel") }

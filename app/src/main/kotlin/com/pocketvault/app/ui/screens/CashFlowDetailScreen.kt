@@ -53,6 +53,7 @@ fun CashFlowDetailScreen(
     state: VaultState,
     onBack: () -> Unit,
     onMarkAsTransfer: (com.pocketvault.app.data.model.Transaction) -> Unit = {},
+    onMarkAsShoppingReturn: (com.pocketvault.app.data.model.Transaction) -> Unit = {},
 ) {
     val monthsDescending = remember(state.cashFlow) { state.cashFlow.reversed() }
     var selectedMonth by remember {
@@ -75,9 +76,9 @@ fun CashFlowDetailScreen(
         FinanceAnalyticsEngine.dedupeOverlappingTransactions(raw)
     }
 
-    val incomeItems = remember(monthTxs) {
+    val incomeItems = remember(monthTxs, catMap) {
         monthTxs
-            .filter { it.amountCents > 0L }
+            .filter { it.amountCents > 0L && !FinanceAnalyticsEngine.isExpenseRefund(it, catMap) }
             .sortedWith(compareByDescending<com.pocketvault.app.data.model.Transaction> { it.amountCents }.thenByDescending { it.postedDate })
     }
 
@@ -88,8 +89,11 @@ fun CashFlowDetailScreen(
             .take(10)
     }
 
+    val refundTotal = monthTxs
+        .filter { FinanceAnalyticsEngine.isExpenseRefund(it, catMap) }
+        .sumOf { it.amountCents }
     val totalIncome = incomeItems.sumOf { it.amountCents }
-    val totalExpenses = monthTxs.filter { it.amountCents < 0L }.sumOf { abs(it.amountCents) }
+    val totalExpenses = (monthTxs.filter { it.amountCents < 0L }.sumOf { abs(it.amountCents) } - refundTotal).coerceAtLeast(0L)
     val netCents = totalIncome - totalExpenses
     val savingsRate = if (totalIncome > 0L) ((netCents.toDouble() / totalIncome) * 100.0).roundToInt() else 0
 
@@ -339,21 +343,52 @@ fun CashFlowDetailScreen(
 
     val txToTransfer = transferCandidate
     if (txToTransfer != null) {
+        val isPositiveIncome = txToTransfer.amountCents > 0L
         AlertDialog(
             onDismissRequest = { transferCandidate = null },
-            title = { Text("Mark as Internal Transfer?") },
+            title = { Text(if (isPositiveIncome) "Reclassify Income Item" else "Mark as Internal Transfer?") },
             text = {
-                Text(
-                    "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Cash Flow? Its value will automatically stay included in your historical Net Worth from the beginning of recorded time.",
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (isPositiveIncome) {
+                            "Choose how to handle '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}):"
+                        } else {
+                            "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Cash Flow? Its value will stay included in your historical Net Worth."
+                        },
+                    )
+                    if (isPositiveIncome) {
+                        Text(
+                            text = "• Shopping Return: removes from Income and reduces your Shopping spend.\n• Internal Transfer: removes from Cash Flow while keeping Net Worth intact.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        onMarkAsTransfer(txToTransfer)
-                        transferCandidate = null
-                    },
-                ) { Text("Mark as Transfer") }
+                if (isPositiveIncome) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                onMarkAsShoppingReturn(txToTransfer)
+                                transferCandidate = null
+                            },
+                        ) { Text("Shopping Return") }
+                        TextButton(
+                            onClick = {
+                                onMarkAsTransfer(txToTransfer)
+                                transferCandidate = null
+                            },
+                        ) { Text("Transfer") }
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            onMarkAsTransfer(txToTransfer)
+                            transferCandidate = null
+                        },
+                    ) { Text("Mark as Transfer") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { transferCandidate = null }) { Text("Cancel") }

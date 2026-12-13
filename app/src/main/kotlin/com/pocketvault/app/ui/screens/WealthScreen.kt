@@ -186,6 +186,7 @@ fun WealthScreen(
     onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
+    onMarkAsShoppingReturn: (Transaction) -> Unit = {},
     onRecalculateNetWorth: () -> Unit = {},
     onSearch401kHistory: (year: Int) -> Unit = {},
 ) {
@@ -212,6 +213,7 @@ fun WealthScreen(
                 onDeleteTaxForm = onDeleteTaxForm,
                 onSaveFinishProsAnnualComp = onSaveFinishProsAnnualComp,
                 onMarkAsTransfer = onMarkAsTransfer,
+                onMarkAsShoppingReturn = onMarkAsShoppingReturn,
                 onSearch401kHistory = onSearch401kHistory,
             )
             return
@@ -222,6 +224,7 @@ fun WealthScreen(
             onSaveAccountLayout = onSaveAccountLayout,
             onOpenCashFlowDetail = onOpenCashFlowDetail,
             onMarkAsTransfer = onMarkAsTransfer,
+            onMarkAsShoppingReturn = onMarkAsShoppingReturn,
             onRecalculateNetWorth = onRecalculateNetWorth,
         )
     }
@@ -233,6 +236,7 @@ private fun WealthOverviewContent(
     onSaveAccountLayout: (orderedIds: List<String>, groupOverrides: Map<String, String>) -> Unit,
     onOpenCashFlowDetail: () -> Unit,
     onMarkAsTransfer: (Transaction) -> Unit,
+    onMarkAsShoppingReturn: (Transaction) -> Unit,
     onRecalculateNetWorth: () -> Unit,
 ) {
     val portfolio = state.portfolio
@@ -259,6 +263,7 @@ private fun WealthOverviewContent(
             state.transactions.filter { tx ->
                 !tx.isTransfer &&
                     tx.amountCents > 0L &&
+                    !FinanceAnalyticsEngine.isExpenseRefund(tx, catMap) &&
                     !FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(acctMap[tx.accountId]) &&
                     catMap[tx.categoryId]?.isTransfer != true
             },
@@ -529,7 +534,7 @@ private fun WealthOverviewContent(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "Tap any entry to mark it as an internal transfer (removes it from income & keeps its value in historical net worth).",
+                            text = "Tap any entry to switch it to a Shopping Return (reduces Shopping spend) or mark it as an internal transfer.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -863,19 +868,34 @@ private fun WealthOverviewContent(
     if (txToTransfer != null) {
         AlertDialog(
             onDismissRequest = { transferCandidateTx = null },
-            title = { Text("Mark as Internal Transfer?") },
+            title = { Text("Reclassify Income Item") },
             text = {
-                Text(
-                    "Remove '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}) from Income? Its value will automatically stay included in your historical Net Worth from the beginning of recorded time.",
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Choose how to handle '${txToTransfer.merchant}' (${MoneyFormat.formatSigned(txToTransfer.amountCents)} on ${txToTransfer.postedDate}):",
+                    )
+                    Text(
+                        text = "• Shopping Return: removes from Income and reduces your Shopping spend.\n• Internal Transfer: removes from Income while keeping Net Worth intact.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        onMarkAsTransfer(txToTransfer)
-                        transferCandidateTx = null
-                    },
-                ) { Text("Mark as Transfer") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            onMarkAsShoppingReturn(txToTransfer)
+                            transferCandidateTx = null
+                        },
+                    ) { Text("Shopping Return") }
+                    TextButton(
+                        onClick = {
+                            onMarkAsTransfer(txToTransfer)
+                            transferCandidateTx = null
+                        },
+                    ) { Text("Transfer") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { transferCandidateTx = null }) { Text("Cancel") }

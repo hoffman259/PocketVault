@@ -192,6 +192,17 @@ object FinanceAnalyticsEngine {
         return combined.contains("schwab") || combined.contains("529") || combined.contains("brokerage")
     }
 
+    /**
+     * True when a positive transaction is a refund/return categorized into an expense category
+     * (e.g. Shopping, Travel, Dining) rather than Income or Uncategorized.
+     * Refunds are excluded from Income and offset spending in their category.
+     */
+    fun isExpenseRefund(tx: Transaction, catMap: Map<String, Category>): Boolean {
+        if (tx.amountCents <= 0L || tx.isTransfer) return false
+        val cat = catMap[tx.categoryId] ?: return false
+        return !cat.isIncome && !cat.isTransfer && cat.id != com.pocketvault.app.data.model.DefaultCategories.UNCATEGORIZED
+    }
+
     fun computeSpendingBreakdown(
         transactions: List<Transaction>,
         categories: List<Category>,
@@ -215,20 +226,34 @@ object FinanceAnalyticsEngine {
                 !tx.postedDate.isAfter(referenceDate) &&
                 catMap[tx.categoryId]?.isTransfer != true
         }
+        val refundsByCat = transactions.filter { tx ->
+            isExpenseRefund(tx, catMap) &&
+                tx.accountId !in investmentAccountIds &&
+                !tx.postedDate.isBefore(startDate) &&
+                !tx.postedDate.isAfter(referenceDate)
+        }.groupBy { it.categoryId }
+            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
 
-        val totalSpend = expenses.sumOf { abs(it.amountCents) }
-
-        val byCategory = expenses
+        val rawByCategory = expenses
             .groupBy { it.categoryId }
             .mapNotNull { (catId, txs) ->
                 val cat = catMap[catId] ?: return@mapNotNull null
-                val sum = txs.sumOf { abs(it.amountCents) }
+                val grossSum = txs.sumOf { abs(it.amountCents) }
+                val netSum = (grossSum - (refundsByCat[catId] ?: 0L)).coerceAtLeast(0L)
+                Triple(cat, netSum, txs.size)
+            }
+            .filter { it.second > 0L }
+
+        val totalSpend = rawByCategory.sumOf { it.second }
+
+        val byCategory = rawByCategory
+            .map { (cat, sum, count) ->
                 val pct = if (totalSpend > 0) (sum.toDouble() / totalSpend) * 100.0 else 0.0
                 CategorySpendSummary(
                     category = cat,
                     totalCents = sum,
                     percentage = pct,
-                    transactionCount = txs.size,
+                    transactionCount = count,
                 )
             }
             .sortedByDescending { it.totalCents }
@@ -684,8 +709,9 @@ object FinanceAnalyticsEngine {
                     YearMonth.from(tx.postedDate) == ym &&
                     catMap[tx.categoryId]?.isTransfer != true
             }
-            val income = monthTxs.filter { it.amountCents > 0L }.sumOf { it.amountCents }
-            val expense = monthTxs.filter { it.amountCents < 0L }.sumOf { abs(it.amountCents) }
+            val refunds = monthTxs.filter { isExpenseRefund(it, catMap) }.sumOf { it.amountCents }
+            val income = monthTxs.filter { it.amountCents > 0L && !isExpenseRefund(it, catMap) }.sumOf { it.amountCents }
+            val expense = (monthTxs.filter { it.amountCents < 0L }.sumOf { abs(it.amountCents) } - refunds).coerceAtLeast(0L)
             val net = income - expense
             val savingsRate = if (income > 0L) (net.toDouble() / income) * 100.0 else 0.0
             MonthlyCashFlow(
@@ -718,6 +744,7 @@ object FinanceAnalyticsEngine {
             transactions.filter { tx ->
                 !tx.isTransfer &&
                     tx.amountCents > 0L &&
+                    !isExpenseRefund(tx, catMap) &&
                     tx.accountId !in investmentAccountIds &&
                     !tx.postedDate.isAfter(referenceDate) &&
                     catMap[tx.categoryId]?.isTransfer != true
@@ -916,6 +943,7 @@ object FinanceAnalyticsEngine {
                 if (!isInvestmentAcct &&
                     !tx.isTransfer &&
                     tx.amountCents > 0L &&
+                    !isExpenseRefund(tx, catMap) &&
                     catMap[tx.categoryId]?.isTransfer != true
                 ) {
                     if (isFinishProsIncome(tx)) {

@@ -338,6 +338,9 @@ private fun PocketVaultRoot(
             onMarkAsTransfer = { tx ->
                 viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
             },
+            onMarkAsShoppingReturn = { tx ->
+                viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.SHOPPING, false)
+            },
         )
         return
     }
@@ -470,6 +473,9 @@ private fun PocketVaultRoot(
                     onSaveFinishProsAnnualComp = { year, cents -> viewModel.saveFinishProsAnnualComp(year, cents) },
                     onMarkAsTransfer = { tx ->
                         viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.TRANSFERS, false)
+                    },
+                    onMarkAsShoppingReturn = { tx ->
+                        viewModel.recategorizeTransaction(tx, com.pocketvault.app.data.model.DefaultCategories.SHOPPING, false)
                     },
                     onRecalculateNetWorth = { viewModel.recalculateNetWorthHistory() },
                     onSearch401kHistory = { yr -> viewModel.search401kHistory(yr) },

@@ -645,4 +645,25 @@ class PocketVaultCoreTest {
         assertEquals(170_000L, comp.employee401kCents)
         assertEquals(42_500L, comp.employerMatchCents)
     }
+
+    @Test
+    fun shoppingReturnsAreExcludedFromIncomeAndReduceShoppingSpend() {
+        val ref = LocalDate.of(2026, 6, 20)
+        val accts = listOf(Account("cc1", null, "Savor", "Capital One", AccountType.CREDIT_CARD, 0L))
+        val txs = listOf(
+            Transaction("p1", null, "fp1", "cc1", LocalDate.of(2026, 6, 1), 500_000L, "Employer Payroll", "PAYROLL", DefaultCategories.INCOME),
+            Transaction("s1", null, "fs1", "cc1", LocalDate.of(2026, 6, 5), -20_000L, "Amazon", "AMAZON.COM", DefaultCategories.SHOPPING),
+            Transaction("r1", null, "fr1", "cc1", LocalDate.of(2026, 6, 8), 7_500L, "Amazon Refund", "AMAZON RETURN", DefaultCategories.SHOPPING),
+        )
+
+        val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(txs, DefaultCategories.all, Timeframe.MONTHLY, ref, accts)
+        assertEquals(12_500L, breakdown.totalSpendCents) // $200 - $75 return = $125
+
+        val cf = FinanceAnalyticsEngine.computeMonthlyCashFlow(txs, DefaultCategories.all, 1, ref, accts).single()
+        assertEquals(500_000L, cf.incomeCents) // $75 return NOT counted as income
+        assertEquals(12_500L, cf.expenseCents) // $75 return reduces expenses
+
+        val comp = FinanceAnalyticsEngine.computeTotalCompensation(txs, accts, DefaultCategories.all, 2026)
+        assertEquals(500_000L, comp.cashIncomeCents)
+    }
 }
