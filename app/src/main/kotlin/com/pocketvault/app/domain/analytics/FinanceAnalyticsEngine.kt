@@ -145,6 +145,20 @@ data class EmployerMatchEstimate(
     val note: String? = null,
 )
 
+data class AnnualCompensationResolution(
+    val primaryTaxForms: List<com.pocketvault.app.data.importer.TaxFormSummary>,
+    val finishProsTaxForms: List<com.pocketvault.app.data.importer.TaxFormSummary>,
+    val hasPrimaryTaxForms: Boolean,
+    val hasFinishProsTaxForms: Boolean,
+    val primaryGrossOrCashCents: Long,
+    val primaryTotalCompCents: Long,
+    val effective401kCents: Long,
+    val matchEstimate: EmployerMatchEstimate,
+    val finishProsAnnualCompCents: Long,
+    val finishProsTaxesWithheldCents: Long,
+    val householdTotalCompCents: Long,
+)
+
 enum class BudgetStatus {
     ON_TRACK,
     WARNING,
@@ -1143,6 +1157,87 @@ object FinanceAnalyticsEngine {
             }
         }
         return EmployerMatchEstimate(totalMatchCents = summary.employerMatchCents)
+    }
+
+    fun isFinishProsTaxForm(form: com.pocketvault.app.data.importer.TaxFormSummary): Boolean {
+        val combined = "${form.payerName} ${form.fileName} ${form.id}".lowercase(java.util.Locale.US)
+        val compact = combined.replace(Regex("[^a-z0-9]"), "")
+        return combined.contains("finish pros") ||
+            combined.contains("finishpro") ||
+            compact.contains("finishpro")
+    }
+
+    /**
+     * Resolves annual Primary, Finish Pros, and Combined Household Total Compensation.
+     * Imported W-2 / 1099 forms always take top priority for their respective earner (Primary vs Finish Pros)
+     * so W-2 gross wages are listed directly as total compensation for that tax year without double-counting.
+     */
+    fun resolveAnnualCompensation(
+        summary: TotalCompensationSummary,
+        projectedAdp: ProjectedAdpBreakdown?,
+        yearTaxForms: List<com.pocketvault.app.data.importer.TaxFormSummary>,
+        finishProsManualOverrideCents: Long = 0L,
+    ): AnnualCompensationResolution {
+        val finishProsTaxForms = yearTaxForms.filter { isFinishProsTaxForm(it) }
+        val primaryTaxForms = yearTaxForms.filterNot { isFinishProsTaxForm(it) }
+
+        val primaryTaxGross = primaryTaxForms.sumOf { it.grossWagesCents }
+        val primaryTax401k = primaryTaxForms.sumOf { it.retirement401kCents }
+        val hasPrimaryTax = primaryTaxForms.isNotEmpty() && primaryTaxGross > 0L
+
+        val finishProsTaxGross = finishProsTaxForms.sumOf { it.grossWagesCents }
+        val finishProsTaxWithheld = finishProsTaxForms.sumOf { it.totalTaxesCents }
+        val hasFinishProsTax = finishProsTaxForms.isNotEmpty() && finishProsTaxGross > 0L
+
+        val effective401kCents = when {
+            hasPrimaryTax && primaryTax401k > 0L -> primaryTax401k
+            projectedAdp != null && projectedAdp.retirementCents > 0L -> projectedAdp.retirementCents
+            else -> summary.employee401kCents
+        }
+        val matchEstimate = resolveEffectiveEmployerMatch(
+            summary = summary,
+            projectedAdp = projectedAdp,
+            effective401kCents = effective401kCents,
+        )
+        val effectiveMatchCents = matchEstimate.totalMatchCents
+
+        val primaryGrossOrCashCents = when {
+            hasPrimaryTax -> primaryTaxGross
+            projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents
+            else -> summary.cashIncomeCents
+        }
+
+        // Once a W-2 / 1099 is imported for the year, use its exact reported gross wages as total compensation.
+        val primaryTotalCompCents = when {
+            hasPrimaryTax -> primaryTaxGross
+            projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents + effectiveMatchCents
+            else -> summary.totalCompensationCents
+        }
+
+        val finishProsAnnualCompCents = when {
+            hasFinishProsTax -> finishProsTaxGross
+            finishProsManualOverrideCents > 0L -> finishProsManualOverrideCents
+            else -> 0L
+        }
+
+        val finishProsForHousehold = when {
+            finishProsAnnualCompCents > 0L -> finishProsAnnualCompCents
+            else -> summary.finishProsTrackedCents
+        }
+
+        return AnnualCompensationResolution(
+            primaryTaxForms = primaryTaxForms,
+            finishProsTaxForms = finishProsTaxForms,
+            hasPrimaryTaxForms = hasPrimaryTax,
+            hasFinishProsTaxForms = hasFinishProsTax,
+            primaryGrossOrCashCents = primaryGrossOrCashCents,
+            primaryTotalCompCents = primaryTotalCompCents,
+            effective401kCents = effective401kCents,
+            matchEstimate = matchEstimate,
+            finishProsAnnualCompCents = finishProsAnnualCompCents,
+            finishProsTaxesWithheldCents = finishProsTaxWithheld,
+            householdTotalCompCents = primaryTotalCompCents + finishProsForHousehold,
+        )
     }
 
     fun computeBudgetProgress(

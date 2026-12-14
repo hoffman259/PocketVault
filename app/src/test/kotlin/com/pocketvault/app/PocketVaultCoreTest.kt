@@ -715,4 +715,82 @@ class PocketVaultCoreTest {
         assertEquals(432_000L, parsed.benefitsYtdCents)
         assertEquals(6_840_000L, parsed.netPayYtdCents)
     }
+
+    @Test
+    fun resolveAnnualCompensationUsesImportedLighthouseAndFinishProsW2sWithoutDoubleCounting() {
+        val accounts = listOf(
+            Account("chk", null, "Checking", "Capital One", AccountType.CHECKING, 500_000L),
+            Account("ret", null, "401k Plan", "ADP", AccountType.RETIREMENT, 5_000_000L),
+        )
+        val txs = listOf(
+            Transaction("t1", null, "fp1", "chk", LocalDate.of(2025, 11, 15), 350_000L, "Lighthouse Payroll", "DIRECT DEP LIGHTHOUSE", DefaultCategories.INCOME),
+            Transaction("t2", null, "fp2", "chk", LocalDate.of(2025, 11, 20), 180_000L, "Finish Pros Payroll", "FINISH PROS DIRECT DEP", DefaultCategories.INCOME),
+            Transaction("t3", null, "fp3", "ret", LocalDate.of(2025, 11, 15), 75_000L, "Employee Deferral", "401K PRE-TAX CONTRIBUTION", DefaultCategories.INVESTMENTS),
+            Transaction("t4", null, "fp4", "ret", LocalDate.of(2025, 11, 15), 37_500L, "Employer Match", "ADP RS EMPLOYER MATCH", DefaultCategories.INVESTMENTS),
+        )
+        val summary = FinanceAnalyticsEngine.computeTotalCompensation(txs, accounts, DefaultCategories.all, 2025)
+        val lighthouseW2 = com.pocketvault.app.data.importer.TaxFormSummary(
+            id = "w2_2025_lighthouse",
+            formType = "W-2",
+            taxYear = 2025,
+            payerName = "LIGHTHOUSE INC",
+            fileName = "lighthouse_2025_w2.pdf",
+            grossWagesCents = 12_850_000L,
+            box1WagesCents = 11_050_000L,
+            federalTaxWithheldCents = 1_900_000L,
+            stateTaxWithheldCents = 600_000L,
+            retirement401kCents = 1_800_000L,
+        )
+        val finishProsW2 = com.pocketvault.app.data.importer.TaxFormSummary(
+            id = "w2_2025_finishpros",
+            formType = "W-2",
+            taxYear = 2025,
+            payerName = "FINISH PROS LLC",
+            fileName = "finish_pros_2025_w2.pdf",
+            grossWagesCents = 5_240_000L,
+            box1WagesCents = 5_240_000L,
+            federalTaxWithheldCents = 650_000L,
+            stateTaxWithheldCents = 240_000L,
+        )
+
+        val resolved = FinanceAnalyticsEngine.resolveAnnualCompensation(
+            summary = summary,
+            projectedAdp = null,
+            yearTaxForms = listOf(lighthouseW2, finishProsW2),
+            finishProsManualOverrideCents = 0L,
+        )
+
+        assertTrue(resolved.hasPrimaryTaxForms)
+        assertTrue(resolved.hasFinishProsTaxForms)
+        assertEquals(12_850_000L, resolved.primaryGrossOrCashCents)
+        assertEquals(12_850_000L, resolved.primaryTotalCompCents)
+        assertEquals(1_800_000L, resolved.effective401kCents)
+        assertEquals(5_240_000L, resolved.finishProsAnnualCompCents)
+        assertEquals(890_000L, resolved.finishProsTaxesWithheldCents)
+        // Combined household = Lighthouse W-2 + Finish Pros W-2 (no double-counting Finish Pros deposits)
+        assertEquals(18_090_000L, resolved.householdTotalCompCents)
+    }
+
+    @Test
+    fun taxFormParserDeduplicatesMultiCopyW2Box12AndParsesTwoColumnRows() {
+        val copyBlock = """
+            Form W-2 Wage and Tax Statement 2025
+            c Employer's name, address, and ZIP code    1 Wages, tips, other compensation    2 Federal income tax withheld
+            LIGHTHOUSE INC    100,000.00    18,000.00
+            5 Medicare wages and tips    6 Medicare tax withheld
+            115,000.00    1,667.50
+            12a D 15,000.00
+            12b W 3,200.00
+            17 State income tax 4,500.00
+        """.trimIndent()
+        val fourUpPdfText = List(4) { copyBlock }.joinToString("\n\n")
+
+        val parsed = com.pocketvault.app.data.importer.TaxFormParser.parseTaxFormText(fourUpPdfText, "lighthouse_w2_2025.pdf")
+        assertEquals(2025, parsed.taxYear)
+        assertEquals("LIGHTHOUSE INC", parsed.payerName)
+        assertEquals(10_000_000L, parsed.box1WagesCents)
+        assertEquals(1_500_000L, parsed.retirement401kCents)
+        assertEquals(320_000L, parsed.benefitsHsaCents)
+        assertEquals(11_500_000L, parsed.grossWagesCents)
+    }
 }

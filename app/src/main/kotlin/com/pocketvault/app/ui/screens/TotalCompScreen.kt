@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.pocketvault.app.data.VaultState
 import com.pocketvault.app.data.importer.AdpPaystubSummary
+import com.pocketvault.app.data.importer.TaxFormSummary
 import com.pocketvault.app.data.model.Transaction
 import com.pocketvault.app.data.model.VaultSettingsKeys
 import com.pocketvault.app.domain.analytics.FinanceAnalyticsEngine
@@ -71,6 +72,7 @@ fun TotalCompContent(
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
     onUploadTaxForm: () -> Unit = {},
+    onSaveTaxForm: (TaxFormSummary) -> Unit = {},
     onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
     onSaveFinishProsAnnualComp: (year: Int, annualCompCents: Long) -> Unit = { _, _ -> },
     onMarkAsTransfer: (Transaction) -> Unit = {},
@@ -87,6 +89,7 @@ fun TotalCompContent(
     var showAllFinishProsItems by remember { mutableStateOf(false) }
     var showEditAdpDialog by remember { mutableStateOf(false) }
     var showEditFinishProsDialog by remember { mutableStateOf(false) }
+    var editingTaxForm by remember { mutableStateOf<TaxFormSummary?>(null) }
     var projectPostStubDeposits by remember { mutableStateOf(true) }
     var transferCandidate by remember { mutableStateOf<Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
@@ -104,7 +107,7 @@ fun TotalCompContent(
             ?.toMap()
             ?: emptyMap()
     }
-    val finishProsAnnualCompCents = finishProsOverrides[selectedYear]
+    val finishProsManualOverrideCents = finishProsOverrides[selectedYear]
         ?: if (selectedYear == 2026) 5_500_000L else 0L
 
     val summary = remember(state.transactions, state.accounts, state.categories, selectedYear) {
@@ -134,31 +137,23 @@ fun TotalCompContent(
     }
     val yearLabel = if (selectedYear == currentYear) "$selectedYear YTD" else "$selectedYear"
 
-    // Priority for annual totals: imported W-2/1099 forms for that tax year > ADP Paystub > bank transaction sum
-    val hasTaxForms = yearTaxForms.isNotEmpty() && taxFormsGrossCents > 0L
-    val effective401kCents = when {
-        hasTaxForms && taxForms401kCents > 0L -> taxForms401kCents
-        projectedAdp != null && projectedAdp.retirementCents > 0L -> projectedAdp.retirementCents
-        else -> summary.employee401kCents
-    }
-    val matchEstimate = remember(summary, projectedAdp, effective401kCents) {
-        FinanceAnalyticsEngine.resolveEffectiveEmployerMatch(
+    val resolution = remember(summary, projectedAdp, yearTaxForms, finishProsManualOverrideCents) {
+        FinanceAnalyticsEngine.resolveAnnualCompensation(
             summary = summary,
             projectedAdp = projectedAdp,
-            effective401kCents = effective401kCents,
+            yearTaxForms = yearTaxForms,
+            finishProsManualOverrideCents = finishProsManualOverrideCents,
         )
     }
+    val hasPrimaryTaxForms = resolution.hasPrimaryTaxForms
+    val hasFinishProsTaxForms = resolution.hasFinishProsTaxForms
+    val effective401kCents = resolution.effective401kCents
+    val matchEstimate = resolution.matchEstimate
     val effectiveMatchCents = matchEstimate.totalMatchCents
-    val effectiveGrossOrCashCents = when {
-        hasTaxForms -> taxFormsGrossCents
-        projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents
-        else -> summary.cashIncomeCents
-    }
-    val effectiveTotalCompCents = when {
-        hasTaxForms -> taxFormsGrossCents + effectiveMatchCents
-        projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents + effectiveMatchCents
-        else -> summary.totalCompensationCents
-    }
+    val effectiveGrossOrCashCents = resolution.primaryGrossOrCashCents
+    val effectiveTotalCompCents = resolution.primaryTotalCompCents
+    val finishProsAnnualCompCents = resolution.finishProsAnnualCompCents
+    val householdTotalCompCents = resolution.householdTotalCompCents
     val combined401kCents = effective401kCents + effectiveMatchCents
     val irs401kLimitCents = if (selectedYear >= 2026) 2_450_000L else 2_350_000L
     val irsProgress = (effective401kCents.toFloat() / irs401kLimitCents.toFloat()).coerceIn(0f, 1f)
@@ -210,8 +205,6 @@ fun TotalCompContent(
 
         // Hero Total Compensation Card
         item {
-            val householdTotalCompCents = effectiveTotalCompCents +
-                (if (finishProsAnnualCompCents > 0L) finishProsAnnualCompCents else summary.finishProsTrackedCents)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -222,7 +215,7 @@ fun TotalCompContent(
                 ) {
                     Text(
                         text = when {
-                            hasTaxForms -> "Total Compensation ($yearLabel • W-2 / 1099)"
+                            hasPrimaryTaxForms -> "Primary Total Compensation ($yearLabel • W-2 / 1099)"
                             adpStub != null && adpStub.grossYtdCents > 0L -> "Primary Total Compensation ($yearLabel • Gross + Match)"
                             else -> "Primary Total Compensation ($yearLabel)"
                         },
@@ -251,7 +244,7 @@ fun TotalCompContent(
                         Column {
                             Text(
                                 text = when {
-                                    hasTaxForms -> "W-2 / 1099 Gross"
+                                    hasPrimaryTaxForms -> "W-2 / 1099 Gross"
                                     adpStub != null && adpStub.grossYtdCents > 0L -> "Gross Pay"
                                     else -> "Cash / Payroll"
                                 },
@@ -356,6 +349,7 @@ fun TotalCompContent(
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                         yearTaxForms.forEach { form ->
+                            val isFpForm = FinanceAnalyticsEngine.isFinishProsTaxForm(form)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -363,7 +357,7 @@ fun TotalCompContent(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${form.formType} • ${form.payerName.ifBlank { form.fileName }}",
+                                        text = "${form.formType} • ${form.payerName.ifBlank { form.fileName }}${if (isFpForm) " (Finish Pros)" else ""}",
                                         style = MaterialTheme.typography.bodySmall,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -371,6 +365,17 @@ fun TotalCompContent(
                                         text = "Gross: ${MoneyFormat.format(form.grossWagesCents, true)} • Taxes: ${MoneyFormat.format(form.totalTaxesCents, true)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { editingTaxForm = form },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Edit ${form.formType}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                                 IconButton(
@@ -497,18 +502,34 @@ fun TotalCompContent(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Finish Pros Compensation ($yearLabel)",
+                                    text = if (hasFinishProsTaxForms) {
+                                        "Finish Pros Compensation ($yearLabel • W-2)"
+                                    } else {
+                                        "Finish Pros Compensation ($yearLabel)"
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                                 Text(
-                                    text = "Tracked separately • Straight income minus taxes (no benefits or 401k)",
+                                    text = if (hasFinishProsTaxForms) {
+                                        "From imported W-2 • Taxes withheld: ${MoneyFormat.format(resolution.finishProsTaxesWithheldCents, wholeDollars = true)}"
+                                    } else {
+                                        "Tracked separately • Straight income minus taxes (no benefits or 401k)"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                                 )
                             }
-                            TextButton(onClick = { showEditFinishProsDialog = true }) {
+                            TextButton(
+                                onClick = {
+                                    if (resolution.finishProsTaxForms.size == 1) {
+                                        editingTaxForm = resolution.finishProsTaxForms.first()
+                                    } else {
+                                        showEditFinishProsDialog = true
+                                    }
+                                },
+                            ) {
                                 Text("Edit")
                             }
                         }
@@ -828,9 +849,9 @@ fun TotalCompContent(
     }
 
     if (showEditFinishProsDialog) {
-        var amountStr by remember(finishProsAnnualCompCents, selectedYear) {
+        var amountStr by remember(finishProsManualOverrideCents, selectedYear) {
             mutableStateOf(
-                if (finishProsAnnualCompCents > 0L) "%.0f".format(finishProsAnnualCompCents / 100.0) else "55000",
+                if (finishProsManualOverrideCents > 0L) "%.0f".format(finishProsManualOverrideCents / 100.0) else "55000",
             )
         }
         AlertDialog(
@@ -857,6 +878,96 @@ fun TotalCompContent(
             },
             dismissButton = {
                 TextButton(onClick = { showEditFinishProsDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    val formToEdit = editingTaxForm
+    if (formToEdit != null) {
+        fun centsToField(c: Long): String = if (c > 0L) "%.2f".format(c / 100.0) else ""
+        fun fieldToCents(s: String): Long = ((s.replace("$", "").replace(",", "").trim().toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+
+        var payerStr by remember(formToEdit.id) { mutableStateOf(formToEdit.payerName) }
+        var grossStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.grossWagesCents)) }
+        var fedTaxStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.federalTaxWithheldCents)) }
+        var stateTaxStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.stateTaxWithheldCents)) }
+        var emp401kStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.retirement401kCents)) }
+        var hsaStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.benefitsHsaCents)) }
+
+        AlertDialog(
+            onDismissRequest = { editingTaxForm = null },
+            title = { Text("Edit ${formToEdit.formType} (${formToEdit.taxYear})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = payerStr,
+                        onValueChange = { payerStr = it },
+                        label = { Text("Employer / Payer Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = grossStr,
+                        onValueChange = { grossStr = it },
+                        label = { Text("Gross Wages / Total Comp ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = fedTaxStr,
+                        onValueChange = { fedTaxStr = it },
+                        label = { Text("Federal Tax Withheld ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = stateTaxStr,
+                        onValueChange = { stateTaxStr = it },
+                        label = { Text("State Tax Withheld ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = emp401kStr,
+                        onValueChange = { emp401kStr = it },
+                        label = { Text("401(k) Deferrals Box 12 D/AA ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = hsaStr,
+                        onValueChange = { hsaStr = it },
+                        label = { Text("HSA / Benefits Box 12 W ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updatedGross = fieldToCents(grossStr)
+                        onSaveTaxForm(
+                            formToEdit.copy(
+                                payerName = payerStr.trim().ifBlank { formToEdit.payerName },
+                                grossWagesCents = updatedGross,
+                                federalTaxWithheldCents = fieldToCents(fedTaxStr),
+                                stateTaxWithheldCents = fieldToCents(stateTaxStr),
+                                retirement401kCents = fieldToCents(emp401kStr),
+                                benefitsHsaCents = fieldToCents(hsaStr),
+                            ),
+                        )
+                        editingTaxForm = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTaxForm = null }) { Text("Cancel") }
             },
         )
     }

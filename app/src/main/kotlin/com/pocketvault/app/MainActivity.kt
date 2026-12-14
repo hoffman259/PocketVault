@@ -470,6 +470,7 @@ private fun PocketVaultRoot(
                     onUploadAdpPaystub = { launchAdpPaystubPicker() },
                     onSaveAdpPaystub = { viewModel.saveAdpPaystubSummary(it) },
                     onUploadTaxForm = { launchTaxFormPicker() },
+                    onSaveTaxForm = { viewModel.saveTaxFormSummary(it) },
                     onDeleteTaxForm = { id, label -> viewModel.deleteTaxForm(id, label) },
                     onSaveFinishProsAnnualComp = { year, cents -> viewModel.saveFinishProsAnnualComp(year, cents) },
                     onMarkAsTransfer = { tx ->

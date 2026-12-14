@@ -461,6 +461,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveTaxFormSummary(summary: TaxFormSummary) {
+        viewModelScope.launch {
+            repository.saveTaxFormSummary(summary)
+            _statusMessage.value = "Updated ${summary.formType} (${summary.taxYear})."
+        }
+    }
+
     fun dismissAlert(alertId: String) {
         viewModelScope.launch {
             repository.dismissAlert(alertId)

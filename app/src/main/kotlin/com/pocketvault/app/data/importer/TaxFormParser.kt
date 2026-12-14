@@ -149,9 +149,21 @@ object TaxFormParser {
         var box5 = 0L
         var box6 = 0L
         var box17 = 0L
-        var retirement401k = 0L
-        var benefitsHsa = 0L
+        val box12MaxByCode = mutableMapOf<String, Long>()
         var payerName = ""
+
+        fun looksLikeW2BoxHeader(text: String): Boolean {
+            val l = text.lowercase(Locale.US)
+            return l.contains("wages, tips") ||
+                l.contains("federal income tax") ||
+                l.contains("social security") ||
+                l.contains("medicare") ||
+                l.contains("state income tax") ||
+                l.contains("allocated tips") ||
+                l.contains("dependent care") ||
+                l.contains("nonqualified plans") ||
+                l.contains("employer's name")
+        }
 
         for (i in lines.indices) {
             val line = lines[i]
@@ -160,23 +172,28 @@ object TaxFormParser {
             if (amounts.isEmpty() && i + 1 < lines.size) {
                 val next = lines[i + 1]
                 val nextAmts = extractAmountsCents(next)
-                if (nextAmts.isNotEmpty() && next.replace(amountRegex, "").trim().length <= 10) {
+                val nonAmountText = next.replace(amountRegex, "").trim()
+                if (nextAmts.isNotEmpty() && (nonAmountText.length <= 10 || !looksLikeW2BoxHeader(next))) {
                     amounts = nextAmts
                 }
             }
 
             if (payerName.isEmpty() && lower.contains("employer's name") && i + 1 < lines.size) {
-                payerName = lines[i + 1].take(48)
+                val candidate = lines[i + 1]
+                    .replace(amountRegex, "")
+                    .replace(Regex("\\s{2,}"), " ")
+                    .trim()
+                if (candidate.isNotBlank()) {
+                    payerName = candidate.take(48)
+                }
             }
 
-            // Box 12 codes (D = 401k, AA = Roth 401k, E = 403b, W = HSA)
+            // Box 12 codes (D = 401k, AA = Roth 401k, E = 403b, W = HSA).
+            // Use max per code so multi-copy W-2 PDFs (Copy B, C, 2, 2) never multiply Box 12 totals.
             for (m in box12CodeRegex.findAll(line)) {
                 val code = m.groupValues[1].uppercase(Locale.US)
                 val amt = parseCents(m.groupValues[2]) ?: continue
-                when (code) {
-                    "D", "AA", "E" -> retirement401k += amt
-                    "W" -> benefitsHsa += amt
-                }
+                box12MaxByCode[code] = maxOf(box12MaxByCode[code] ?: 0L, amt)
             }
 
             if (amounts.isEmpty()) continue
@@ -210,6 +227,11 @@ object TaxFormParser {
                 }
             }
         }
+
+        val retirement401k = (box12MaxByCode["D"] ?: 0L) +
+            (box12MaxByCode["AA"] ?: 0L) +
+            (box12MaxByCode["E"] ?: 0L)
+        val benefitsHsa = box12MaxByCode["W"] ?: 0L
 
         // Box 5 (Medicare wages) includes pre-tax 401(k) contributions, so maxOf(box5, box1 + 401k)
         // best reflects true Gross Compensation from a W-2.
