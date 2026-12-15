@@ -403,10 +403,11 @@ private fun SpendingBreakdownContent(
     var sortOrder by remember { mutableStateOf(TransactionSort.DATE) }
     var editingTx by remember { mutableStateOf<Transaction?>(null) }
     var showManageCategories by remember { mutableStateOf(false) }
+    var showAllIncome by remember(state.selectedTimeframe) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val hasTopMerchants = state.spendingBreakdown.topMerchants.isNotEmpty()
-    val transactionsHeaderIndex = if (hasTopMerchants) 4 else 2
+    val transactionsHeaderIndex = if (hasTopMerchants) 5 else 3
 
     LaunchedEffect(scrollToTransactionsTick) {
         if (scrollToTransactionsTick > 0) {
@@ -479,6 +480,131 @@ private fun SpendingBreakdownContent(
                         onClick = { onSelectTimeframe(tf) },
                         label = { Text(tf.label) },
                     )
+                }
+            }
+        }
+
+        // Income Card for selected timeframe (1M / 3M / 1Y)
+        item {
+            val incomeTxs = state.spendingBreakdown.incomeTransactions
+            val totalIncomeCents = state.spendingBreakdown.totalIncomeCents
+            val netCents = totalIncomeCents - state.spendingBreakdown.totalSpendCents
+            val visibleIncome = if (showAllIncome) incomeTxs else incomeTxs.take(5)
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Income (${state.selectedTimeframe.label})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${incomeTxs.size} ${if (incomeTxs.size == 1) "item" else "items"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = MoneyFormat.format(totalIncomeCents),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = PositiveGreen,
+                            )
+                            Text(
+                                text = "Net ${MoneyFormat.formatSigned(netCents, wholeDollars = kotlin.math.abs(netCents) >= 100_000)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (netCents >= 0L) PositiveGreen else CoralAlert,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    if (incomeTxs.isEmpty()) {
+                        Text(
+                            text = "No income recorded for ${state.selectedTimeframe.label}.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        visibleIncome.forEachIndexed { idx, tx ->
+                            val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editingTx = tx }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(PositiveGreen),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tx.merchant,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(tx.postedDate)
+                                            if (!acctLabel.isNullOrBlank()) {
+                                                append(" • ")
+                                                append(acctLabel)
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = MoneyFormat.formatSigned(tx.amountCents),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PositiveGreen,
+                                )
+                            }
+                            if (idx < visibleIncome.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            }
+                        }
+
+                        if (incomeTxs.size > 5) {
+                            Spacer(Modifier.height(4.dp))
+                            TextButton(
+                                onClick = { showAllIncome = !showAllIncome },
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                            ) {
+                                Text(
+                                    if (showAllIncome) {
+                                        "Show less"
+                                    } else {
+                                        "Show all ${incomeTxs.size} income items"
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

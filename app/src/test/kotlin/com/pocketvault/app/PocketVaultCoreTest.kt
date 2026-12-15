@@ -793,4 +793,38 @@ class PocketVaultCoreTest {
         assertEquals(320_000L, parsed.benefitsHsaCents)
         assertEquals(11_500_000L, parsed.grossWagesCents)
     }
+
+    @Test
+    fun spendingBreakdownListsIncomeFor1m3m1yTimeframes() {
+        val ref = LocalDate.of(2026, 6, 20)
+        val accounts = listOf(
+            Account("chk1", null, "Checking (...1111)", "Bank", AccountType.CHECKING, 500_000L),
+            Account("inv1", null, "Brokerage (...2222)", "Charles Schwab", AccountType.INVESTMENT, 2_000_000L),
+        )
+        val txs = listOf(
+            // Current month (1M)
+            Transaction("i_jun", null, "fi_jun", "chk1", LocalDate.of(2026, 6, 15), 400_000L, "Employer Payroll", "PAYROLL", DefaultCategories.INCOME),
+            Transaction("r_jun", null, "fr_jun", "chk1", LocalDate.of(2026, 6, 10), 5_000L, "Target Return", "TARGET REFUND", DefaultCategories.SHOPPING),
+            Transaction("t_jun", null, "ft_jun", "chk1", LocalDate.of(2026, 6, 12), 100_000L, "Transfer In", "INTERNAL TRANSFER", DefaultCategories.TRANSFERS, isTransfer = true),
+            Transaction("inv_jun", null, "finv_jun", "inv1", LocalDate.of(2026, 6, 14), 50_000L, "Dividend", "DIVIDEND", DefaultCategories.INCOME),
+            // 2 months ago (in 3M and 1Y, not 1M)
+            Transaction("i_apr", null, "fi_apr", "chk1", LocalDate.of(2026, 4, 15), 350_000L, "Employer Payroll", "PAYROLL", DefaultCategories.INCOME),
+            // 8 months ago (in 1Y only)
+            Transaction("i_oct", null, "fi_oct", "chk1", LocalDate.of(2025, 10, 15), 300_000L, "Bonus Deposit", "BONUS", DefaultCategories.INCOME),
+            // 14 months ago (outside 1Y)
+            Transaction("i_old", null, "fi_old", "chk1", LocalDate.of(2025, 4, 15), 250_000L, "Old Payroll", "PAYROLL", DefaultCategories.INCOME),
+        )
+
+        val m1 = FinanceAnalyticsEngine.computeSpendingBreakdown(txs, DefaultCategories.all, Timeframe.MONTHLY, ref, accounts)
+        assertEquals(400_000L, m1.totalIncomeCents)
+        assertEquals(listOf("i_jun"), m1.incomeTransactions.map { it.id })
+
+        val m3 = FinanceAnalyticsEngine.computeSpendingBreakdown(txs, DefaultCategories.all, Timeframe.QUARTERLY, ref, accounts)
+        assertEquals(750_000L, m3.totalIncomeCents)
+        assertEquals(listOf("i_jun", "i_apr"), m3.incomeTransactions.map { it.id })
+
+        val y1 = FinanceAnalyticsEngine.computeSpendingBreakdown(txs, DefaultCategories.all, Timeframe.YEARLY, ref, accounts)
+        assertEquals(1_050_000L, y1.totalIncomeCents)
+        assertEquals(listOf("i_jun", "i_apr", "i_oct"), y1.incomeTransactions.map { it.id })
+    }
 }

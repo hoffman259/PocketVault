@@ -38,6 +38,8 @@ data class SpendingBreakdown(
     val totalSpendCents: Long,
     val byCategory: List<CategorySpendSummary>,
     val topMerchants: List<MerchantSpendSummary>,
+    val totalIncomeCents: Long = 0L,
+    val incomeTransactions: List<Transaction> = emptyList(),
 )
 
 enum class IncreaseAlertType(val label: String) {
@@ -295,11 +297,29 @@ object FinanceAnalyticsEngine {
             .sortedByDescending { it.totalCents }
             .take(10)
 
+        val incomeTransactions = dedupeOverlappingTransactions(
+            transactions.filter { tx ->
+                !tx.isTransfer &&
+                    tx.amountCents > 0L &&
+                    !isExpenseRefund(tx, catMap) &&
+                    tx.accountId !in investmentAccountIds &&
+                    !tx.postedDate.isBefore(startDate) &&
+                    !tx.postedDate.isAfter(referenceDate) &&
+                    catMap[tx.categoryId]?.isTransfer != true
+            },
+        ).sortedWith(
+            compareByDescending<Transaction> { it.postedDate }
+                .thenByDescending { it.amountCents },
+        )
+        val totalIncome = incomeTransactions.sumOf { it.amountCents }
+
         return SpendingBreakdown(
             timeframe = timeframe,
             totalSpendCents = totalSpend,
             byCategory = byCategory,
             topMerchants = topMerchants,
+            totalIncomeCents = totalIncome,
+            incomeTransactions = incomeTransactions,
         )
     }
 
