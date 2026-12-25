@@ -1124,4 +1124,39 @@ class PocketVaultCoreTest {
         assertTrue("Netflix" in detectedNames)
         assertTrue("Max Streaming" in detectedNames)
     }
+
+    @Test
+    fun unlockAnalyticsCompleteQuicklyOnLargeTransactionHistory() {
+        val accounts = listOf(
+            Account("chk", "s1", "Checking", "Bank", AccountType.CHECKING, 1_000_000L),
+            Account("cc", "s2", "Card", "Bank", AccountType.CREDIT_CARD, 200_000L),
+        )
+        val txs = (0 until 1500).map { i ->
+            Transaction(
+                id = "tx_$i",
+                externalId = if (i % 2 == 0) "ext_$i" else null,
+                fingerprint = "fp_$i",
+                accountId = if (i % 3 == 0) "chk" else "cc",
+                postedDate = LocalDate.of(2025, 1, 1).plusDays((i % 700).toLong()),
+                amountCents = if (i % 20 == 0) 350_000L else -((i % 97 + 10) * 100L),
+                merchant = "Merchant Name Number ${i % 600} Store",
+                rawDescription = "POS DEBIT MERCHANT NAME NUMBER ${i % 600} STORE",
+                categoryId = DefaultCategories.SHOPPING,
+                importBatchId = if (i % 2 == 1) "b1" else null,
+            )
+        }
+
+        val startMs = System.currentTimeMillis()
+        FinanceAnalyticsEngine.detectRecurringCharges(txs, DefaultCategories.all, accounts)
+        FinanceAnalyticsEngine.computePortfolioSummary(
+            accounts = accounts,
+            holdings = emptyList(),
+            snapshots = emptyList(),
+            transactions = txs,
+            referenceDate = LocalDate.of(2026, 12, 25),
+            categories = DefaultCategories.all,
+        )
+        val elapsedMs = System.currentTimeMillis() - startMs
+        assertTrue("Unlock analytics took too long: ${elapsedMs}ms", elapsedMs < 2_000L)
+    }
 }

@@ -84,11 +84,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unlockWithBiometrics(onError: (String) -> Unit) {
         viewModelScope.launch {
-            val ok = repository.unlockWithBiometricKey()
-            if (!ok) {
-                onError("Could not unlock with biometrics. Use your passphrase.")
-            } else {
-                viewModelScope.launch { repository.refreshMarketHistory(force = false) }
+            _isBusy.value = true
+            val result = runCatching { repository.unlockWithBiometricKey() }
+            _isBusy.value = false
+            result.onSuccess { ok ->
+                if (!ok) {
+                    onError("Could not unlock with biometrics. Use your passphrase.")
+                } else {
+                    viewModelScope.launch { repository.refreshMarketHistory(force = false) }
+                }
+            }.onFailure { err ->
+                onError("Unlock failed: ${err.message ?: "unexpected error"}")
             }
         }
     }

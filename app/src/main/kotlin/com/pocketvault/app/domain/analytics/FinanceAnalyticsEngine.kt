@@ -551,6 +551,18 @@ object FinanceAnalyticsEngine {
         return best
     }
 
+    private val nonAlnumSplitRegex = Regex("[^a-z0-9]+")
+
+    private fun stripGenericMerchantWords(key: String): String {
+        var clean = key
+        for (word in genericMerchantWords) {
+            if (clean.contains(word)) {
+                clean = clean.replace(word, "")
+            }
+        }
+        return clean
+    }
+
     fun keysRepresentSameMerchant(a: String, b: String): Boolean {
         if (a == b) return true
         val shorter = if (a.length <= b.length) a else b
@@ -562,12 +574,11 @@ object FinanceAnalyticsEngine {
         if (commonPrefixLen >= 8) return true
         // Handle bank vs CSV abbreviation variants (e.g. "southernfarmbureau" vs "sfbfarmbureauinsprem")
         // after stripping generic industry words so unrelated insurers don't collide on "insurance".
-        var cleanA = a
-        var cleanB = b
-        for (word in genericMerchantWords) {
-            cleanA = cleanA.replace(word, "")
-            cleanB = cleanB.replace(word, "")
-        }
+        if (shorter.length < 8) return false
+        val cleanA = stripGenericMerchantWords(a)
+        if (cleanA.length < 8) return false
+        val cleanB = stripGenericMerchantWords(b)
+        if (cleanB.length < 8) return false
         return longestCommonSubstringLen(cleanA, cleanB) >= 8
     }
 
@@ -601,17 +612,18 @@ object FinanceAnalyticsEngine {
      * "GEICO Auto" vs "GEICO *Ins Prem" -> "geico", "Southern Farm Bureau" vs "Sfb-farm Bureau Ins.prem" -> "farm"/"bureau").
      * Intended to be combined with exact-amount + date-proximity checks so unrelated charges never collide.
      */
-    fun merchantsShareDistinctiveToken(aRaw: String, bRaw: String): Boolean {
-        fun tokensOf(raw: String): Set<String> =
-            TransactionFingerprint.cleanMerchant(raw)
-                .lowercase(java.util.Locale.US)
-                .split(Regex("[^a-z0-9]+"))
-                .filter { it.length >= 4 && it !in genericTokenStopWords && !it.all { ch -> ch.isDigit() } }
-                .toSet()
+    fun distinctiveTokensOf(raw: String): Set<String> =
+        TransactionFingerprint.cleanMerchant(raw)
+            .lowercase(java.util.Locale.US)
+            .split(nonAlnumSplitRegex)
+            .filter { it.length >= 4 && it !in genericTokenStopWords && !it.all { ch -> ch.isDigit() } }
+            .toSet()
 
-        val ta = tokensOf(aRaw)
-        val tb = tokensOf(bRaw)
-        if (ta.isEmpty() || tb.isEmpty()) return false
+    fun merchantsShareDistinctiveToken(aRaw: String, bRaw: String): Boolean {
+        val ta = distinctiveTokensOf(aRaw)
+        if (ta.isEmpty()) return false
+        val tb = distinctiveTokensOf(bRaw)
+        if (tb.isEmpty()) return false
         return ta.any { it in tb }
     }
 
@@ -622,26 +634,26 @@ object FinanceAnalyticsEngine {
                 .thenBy { it.postedDate }
                 .thenBy { it.id },
         )
-        val kept = mutableListOf<Pair<Transaction, String>>()
+        // Index kept rows by exact amountCents for O(1) candidate lookup instead of O(N^2) scanning
+        val keptByAmount = HashMap<Long, MutableList<Pair<Transaction, String>>>()
         val duplicateIds = mutableSetOf<String>()
 
         for (tx in ordered) {
             val txKey = recurringMerchantKey(tx)
-            val isDup = kept.any { (prev, prevKey) ->
-                if (prev.amountCents != tx.amountCents) return@any false
+            val candidates = keptByAmount[tx.amountCents]
+            val isDup = candidates != null && candidates.any { (prev, prevKey) ->
                 val daysApart = abs(java.time.temporal.ChronoUnit.DAYS.between(prev.postedDate, tx.postedDate))
                 if (daysApart > 4L) return@any false
                 val sameAccount = prev.accountId == tx.accountId
                 val involvesFileImport = prev.importBatchId != null || tx.importBatchId != null
                 if (!sameAccount && !involvesFileImport) return@any false
-                val merchantMatches = (txKey.isNotEmpty() && prevKey.isNotEmpty() && keysRepresentSameMerchant(prevKey, txKey)) ||
+                (txKey.isNotEmpty() && prevKey.isNotEmpty() && keysRepresentSameMerchant(prevKey, txKey)) ||
                     merchantsShareDistinctiveToken("${prev.merchant} ${prev.rawDescription}", "${tx.merchant} ${tx.rawDescription}")
-                merchantMatches
             }
             if (isDup) {
                 duplicateIds += tx.id
             } else {
-                kept += tx to txKey
+                keptByAmount.getOrPut(tx.amountCents) { mutableListOf() }.add(tx to txKey)
             }
         }
         return duplicateIds
@@ -675,10 +687,18 @@ object FinanceAnalyticsEngine {
 
         // Cluster transactions by canonical merchant key and merge bank CSV / SimpleFIN naming aliases
         // (e.g. "Netflix" + "NETFLIX.COM", "YouTube Premium" + "GOOGLE *YouTubePremium", "CFCU" + "CFCU Auto Loan").
+        // Precompute tokens, medians, accounts, and categories once per group/cluster so unlock stays fast.
         data class MerchantCluster(
             val rootKey: String,
             val keys: MutableSet<String>,
+            val tokens: MutableSet<String>,
+            val accountIds: MutableSet<String>,
             val txs: MutableList<Transaction>,
+            var medianAmount: Long,
+            var primaryCat: String?,
+            var medianDay: Int,
+            var hasLinked: Boolean,
+            var isImportOnly: Boolean,
         )
 
         val rawGroups = expenses
@@ -689,7 +709,7 @@ object FinanceAnalyticsEngine {
 
         val clusters = mutableListOf<MerchantCluster>()
         for ((key, txs) in rawGroups) {
-            val groupAccounts = txs.map { it.accountId }.toSet()
+            val groupAccounts = txs.mapTo(HashSet()) { it.accountId }
             val groupAmounts = txs.map { abs(it.amountCents) }.sorted()
             val groupMedian = groupAmounts[groupAmounts.size / 2]
 
@@ -697,44 +717,58 @@ object FinanceAnalyticsEngine {
             val groupHasLinked = txs.any { it.externalId != null }
             val groupPrimaryCat = txs.groupingBy { it.categoryId }.eachCount().maxByOrNull { it.value }?.key
             val groupMedianDay = txs.map { it.postedDate.dayOfMonth }.sorted()[txs.size / 2]
+            val groupTokens = distinctiveTokensOf(
+                txs.take(2).joinToString(" ") { "${it.merchant} ${it.rawDescription}" },
+            )
 
             val match = clusters.firstOrNull { cluster ->
-                val clusterAmounts = cluster.txs.map { abs(it.amountCents) }.sorted()
-                val clusterMedian = clusterAmounts[clusterAmounts.size / 2]
-                val keyMatches = cluster.keys.any { existingKey -> keysRepresentSameMerchant(existingKey, key) }
-                val groupSampleText = txs.take(2).joinToString(" ") { "${it.merchant} ${it.rawDescription}" }
-                val clusterSampleText = cluster.txs.take(2).joinToString(" ") { "${it.merchant} ${it.rawDescription}" }
-                val tokenMatches = merchantsShareDistinctiveToken(groupSampleText, clusterSampleText)
-                if (keyMatches || tokenMatches) {
-                    val sharesAccount = cluster.txs.any { it.accountId in groupAccounts }
-                    val similarAmount = clusterMedian > 0L &&
-                        (abs(groupMedian - clusterMedian) <= 300L || abs(groupMedian - clusterMedian).toDouble() / clusterMedian <= 0.20)
-                    val exactAmount = clusterMedian > 0L && abs(groupMedian - clusterMedian) <= 5L
-                    return@firstOrNull if (keyMatches) (sharesAccount || similarAmount) else exactAmount
+                val clusterMedian = cluster.medianAmount
+                val amtDiff = abs(groupMedian - clusterMedian)
+                val exactAmount = clusterMedian > 0L && amtDiff <= 5L
+                val similarAmount = clusterMedian > 0L &&
+                    (amtDiff <= 300L || amtDiff.toDouble() / clusterMedian <= 0.20)
+                val sharesAccount = groupAccounts.any { it in cluster.accountIds }
+
+                // Fast path: distinctive token overlap + exact amount (O(1) HashSet check)
+                if (exactAmount && groupTokens.isNotEmpty() && groupTokens.any { it in cluster.tokens }) {
+                    return@firstOrNull true
+                }
+                // Key alias match (only evaluate if account or amount is compatible)
+                if ((sharesAccount || similarAmount) && cluster.keys.any { existingKey -> keysRepresentSameMerchant(existingKey, key) }) {
+                    return@firstOrNull true
                 }
                 // Fallback: merge a purely document-imported recurring charge into an account-linked one
                 // when they have the exact same amount, same category, and same billing day-of-month (±4 days).
-                val clusterIsImportOnly = cluster.txs.all { it.externalId == null && it.importBatchId != null }
-                val clusterHasLinked = cluster.txs.any { it.externalId != null }
-                val isImportedVsLinkedPair = (groupIsImportOnly && clusterHasLinked) || (clusterIsImportOnly && groupHasLinked)
+                if (!exactAmount) return@firstOrNull false
+                val isImportedVsLinkedPair = (groupIsImportOnly && cluster.hasLinked) || (cluster.isImportOnly && groupHasLinked)
                 if (!isImportedVsLinkedPair) return@firstOrNull false
-                val exactAmount = clusterMedian > 0L && abs(groupMedian - clusterMedian) <= 5L
-                val clusterPrimaryCat = cluster.txs.groupingBy { it.categoryId }.eachCount().maxByOrNull { it.value }?.key
-                val sameCategory = groupPrimaryCat != null && groupPrimaryCat == clusterPrimaryCat
-                val clusterMedianDay = cluster.txs.map { it.postedDate.dayOfMonth }.sorted()[cluster.txs.size / 2]
-                val dayDiff = abs(groupMedianDay - clusterMedianDay)
-                val sameBillingDay = dayDiff <= 4 || dayDiff >= 26
-                exactAmount && sameCategory && sameBillingDay
+                val sameCategory = groupPrimaryCat != null && groupPrimaryCat == cluster.primaryCat
+                if (!sameCategory) return@firstOrNull false
+                val dayDiff = abs(groupMedianDay - cluster.medianDay)
+                dayDiff <= 4 || dayDiff >= 26
             }
 
             if (match != null) {
                 match.keys.add(key)
+                match.tokens.addAll(groupTokens)
+                match.accountIds.addAll(groupAccounts)
                 match.txs.addAll(txs)
+                val mergedAmounts = match.txs.map { abs(it.amountCents) }.sorted()
+                match.medianAmount = mergedAmounts[mergedAmounts.size / 2]
+                match.hasLinked = match.hasLinked || groupHasLinked
+                match.isImportOnly = match.isImportOnly && groupIsImportOnly
             } else {
                 clusters += MerchantCluster(
                     rootKey = key,
                     keys = mutableSetOf(key),
+                    tokens = groupTokens.toMutableSet(),
+                    accountIds = groupAccounts,
                     txs = txs.toMutableList(),
+                    medianAmount = groupMedian,
+                    primaryCat = groupPrimaryCat,
+                    medianDay = groupMedianDay,
+                    hasLinked = groupHasLinked,
+                    isImportOnly = groupIsImportOnly,
                 )
             }
         }
@@ -1912,15 +1946,17 @@ object FinanceAnalyticsEngine {
         // different accounts, within ±4 days) so one-sided keyword filtering can't create fake spend/income.
         val pairedTransferIds = mutableSetOf<String>()
         val negTxs = preAnchorNonInvTxs.filter { it.amountCents < 0L }
-        val posTxs = preAnchorNonInvTxs.filter { it.amountCents > 0L }
+        val posByAmount = preAnchorNonInvTxs
+            .filter { it.amountCents >= 5_000L }
+            .groupBy { it.amountCents }
         val usedPosIds = mutableSetOf<String>()
         for (neg in negTxs) {
             val targetAmt = abs(neg.amountCents)
             if (targetAmt < 5_000L) continue // only match transfers >= $50
-            val match = posTxs.firstOrNull { pos ->
+            val candidates = posByAmount[targetAmt] ?: continue
+            val match = candidates.firstOrNull { pos ->
                 pos.id !in usedPosIds &&
                     pos.accountId != neg.accountId &&
-                    pos.amountCents == targetAmt &&
                     abs(java.time.temporal.ChronoUnit.DAYS.between(neg.postedDate, pos.postedDate)) <= 4L
             }
             if (match != null) {
