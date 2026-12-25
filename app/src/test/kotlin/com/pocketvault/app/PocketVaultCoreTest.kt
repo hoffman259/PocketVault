@@ -1011,4 +1011,117 @@ class PocketVaultCoreTest {
         // Jan 1, 2025 should be ~$80,000 ($100k - $20k annual contributions), NOT $100,000
         assertTrue("Expected Jan 1 401k near $80k, got ${startPt.netWorthCents}", startPt.netWorthCents in 7_950_000L..8_050_000L)
     }
+
+    @Test
+    fun recurringChargesDeduplicatesImportedSfbInsuranceIntoLinkedSouthernFarmBureau() {
+        val accounts = listOf(
+            Account("cap8498", "sfin_8498", "Capital One (...8498)", "Capital One", AccountType.CREDIT_CARD, 100_000L),
+            Account("cap0428", null, "Capital One (...0428)", "Capital One", AccountType.CREDIT_CARD, 0L),
+        )
+        val txs = listOf(
+            // Linked SimpleFIN account (Capital One ....8498)
+            Transaction("l1", "sfin_tx_1", "fl1", "cap8498", LocalDate.of(2026, 10, 3), -19_110L, "Southern Farm Bureau", "SOUTHERN FARM BUREAU", DefaultCategories.INSURANCE),
+            Transaction("l2", "sfin_tx_2", "fl2", "cap8498", LocalDate.of(2026, 11, 3), -19_110L, "Southern Farm Bureau", "SOUTHERN FARM BUREAU", DefaultCategories.INSURANCE),
+            Transaction("l3", "sfin_tx_3", "fl3", "cap8498", LocalDate.of(2026, 12, 3), -19_110L, "Southern Farm Bureau", "SOUTHERN FARM BUREAU", DefaultCategories.INSURANCE),
+            // Document-imported account (Capital One ....0428)
+            Transaction("c1", null, "fc1", "cap0428", LocalDate.of(2026, 9, 4), -19_110L, "Sfb-farm Bureau Ins.prem", "SFB-FARM BUREAU INS.PREM", DefaultCategories.INSURANCE, importBatchId = "batch1"),
+            Transaction("c2", null, "fc2", "cap0428", LocalDate.of(2026, 10, 4), -19_110L, "Sfb-farm Bureau Ins.prem", "SFB-FARM BUREAU INS.PREM", DefaultCategories.INSURANCE, importBatchId = "batch1"),
+            Transaction("c3", null, "fc3", "cap0428", LocalDate.of(2026, 11, 4), -19_110L, "Sfb-farm Bureau Ins.prem", "SFB-FARM BUREAU INS.PREM", DefaultCategories.INSURANCE, importBatchId = "batch1"),
+        )
+
+        // Ensure unrelated insurers don't collide on "insurance"
+        assertFalse(FinanceAnalyticsEngine.keysRepresentSameMerchant("geicoinsurance", "statefarminsurance"))
+        assertTrue(FinanceAnalyticsEngine.keysRepresentSameMerchant("southernfarmbureau", "sfbfarmbureauinsprem"))
+
+        val recurring = FinanceAnalyticsEngine.detectRecurringCharges(txs, DefaultCategories.all, accounts)
+        assertEquals(1, recurring.monthly.size)
+        val item = recurring.monthly.first()
+        assertEquals("Southern Farm Bureau", item.merchant)
+        assertTrue(item.accountLabel?.contains("8498") == true)
+        assertEquals(19_110L, item.latestAmountCents)
+        assertEquals(4, item.occurrenceCount) // Sep (from CSV) + Oct, Nov, Dec (from linked SimpleFIN; Oct & Nov CSV dupes dropped)
+    }
+
+    @Test
+    fun duplicateDetectionCatchesIdenticalAmountSimilarNameMatrixWithoutFalsePositives() {
+        val accounts = listOf(
+            Account("linked_acct", "sfin_1", "Capital One (...8498)", "Capital One", AccountType.CREDIT_CARD, 100_000L),
+            Account("csv_acct", null, "Capital One (...0428)", "Capital One", AccountType.CREDIT_CARD, 0L),
+        )
+
+        // Matrix of real-world SimpleFIN vs CSV/PDF statement naming variants with identical amounts
+        data class DuplicatePair(
+            val linkedName: String,
+            val importedName: String,
+            val amountCents: Long,
+            val categoryId: String,
+        )
+
+        val pairs = listOf(
+            DuplicatePair("Southern Farm Bureau", "Sfb-farm Bureau Ins.prem", -19_110L, DefaultCategories.INSURANCE),
+            DuplicatePair("Duke Energy", "DE-Duke Engy Bill", -14_820L, DefaultCategories.UTILITIES),
+            DuplicatePair("State Farm Auto", "SF-State Farm Ins Prem", -12_450L, DefaultCategories.INSURANCE),
+            DuplicatePair("GEICO Auto", "GEICO *Ins Prem", -11_200L, DefaultCategories.INSURANCE),
+            DuplicatePair("Planet Fitness", "PF*Planet Fit Club", -2_499L, DefaultCategories.SUBSCRIPTIONS),
+            DuplicatePair("Spectrum Internet", "CHTR*Spectrum Bill", -7_999L, DefaultCategories.UTILITIES),
+            DuplicatePair("YouTube Premium", "GOOGLE *YouTubePremium", -1_399L, DefaultCategories.SUBSCRIPTIONS),
+            DuplicatePair("Verizon Wireless", "VZWRLSS*My Vz Wb", -9_450L, DefaultCategories.UTILITIES),
+            DuplicatePair("Spotify USA", "SPOTIFY P12345678", -1_199L, DefaultCategories.SUBSCRIPTIONS),
+            DuplicatePair("Hulu", "HULU 877-824-4858", -1_799L, DefaultCategories.SUBSCRIPTIONS),
+        )
+
+        val allTxs = mutableListOf<Transaction>()
+        pairs.forEachIndexed { idx, p ->
+            // 3 monthly linked charges + 3 monthly imported charges (1 day apart)
+            for (month in 10..12) {
+                allTxs += Transaction(
+                    id = "lk_${idx}_$month",
+                    externalId = "ext_${idx}_$month",
+                    fingerprint = "flk_${idx}_$month",
+                    accountId = "linked_acct",
+                    postedDate = LocalDate.of(2026, month, 3),
+                    amountCents = p.amountCents,
+                    merchant = p.linkedName,
+                    rawDescription = p.linkedName.uppercase(),
+                    categoryId = p.categoryId,
+                )
+                allTxs += Transaction(
+                    id = "imp_${idx}_$month",
+                    externalId = null,
+                    fingerprint = "fimp_${idx}_$month",
+                    accountId = "csv_acct",
+                    postedDate = LocalDate.of(2026, month, 4),
+                    amountCents = p.amountCents,
+                    merchant = p.importedName,
+                    rawDescription = p.importedName.uppercase(),
+                    categoryId = p.categoryId,
+                    importBatchId = "batch_csv",
+                )
+            }
+        }
+
+        // Negative control: two genuinely different linked subscriptions with the exact same $15.99 amount
+        for (month in 10..12) {
+            allTxs += Transaction("neg_nf_$month", "ext_nf_$month", "fnf_$month", "linked_acct", LocalDate.of(2026, month, 10), -1_599L, "Netflix", "NETFLIX.COM", DefaultCategories.SUBSCRIPTIONS)
+            allTxs += Transaction("neg_hb_$month", "ext_hb_$month", "fhb_$month", "linked_acct", LocalDate.of(2026, month, 11), -1_599L, "Max Streaming", "HBO MAX", DefaultCategories.SUBSCRIPTIONS)
+        }
+
+        val recurring = FinanceAnalyticsEngine.detectRecurringCharges(allTxs, DefaultCategories.all, accounts)
+        // Expect exactly pairs.size (10 merged) + 2 distinct negative controls = 12 recurring charges
+        assertEquals(pairs.size + 2, recurring.monthly.size)
+        // Every merged pair must keep the linked merchant name (never the CSV-imported alias)
+        val detectedNames = recurring.monthly.map { it.merchant }.toSet()
+        for (p in pairs) {
+            assertTrue(
+                "Expected linked merchant '${p.linkedName}' in $detectedNames",
+                detectedNames.any { it.equals(p.linkedName, ignoreCase = true) },
+            )
+            assertFalse(
+                "Imported duplicate '${p.importedName}' should not appear separately in $detectedNames",
+                detectedNames.any { it.equals(p.importedName, ignoreCase = true) },
+            )
+        }
+        assertTrue("Netflix" in detectedNames)
+        assertTrue("Max Streaming" in detectedNames)
+    }
 }
