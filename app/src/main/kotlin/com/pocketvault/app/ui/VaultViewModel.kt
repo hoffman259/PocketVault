@@ -43,6 +43,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private val _downloadProgressPct = MutableStateFlow<Int?>(null)
     val downloadProgressPct: StateFlow<Int?> = _downloadProgressPct.asStateFlow()
 
+    private val _pendingAdpReview = MutableStateFlow<AdpPaystubSummary?>(null)
+    val pendingAdpReview: StateFlow<AdpPaystubSummary?> = _pendingAdpReview.asStateFlow()
+
+    fun clearPendingAdpReview() {
+        _pendingAdpReview.value = null
+    }
+
     fun showMessage(message: String) {
         _statusMessage.value = message
     }
@@ -420,9 +427,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             val res = repository.importAdpPaystubPdf(uri, fileName)
             _isBusy.value = false
             res.onSuccess { p ->
-                _statusMessage.value = "Imported ${p.year} ADP paystub (Gross: ${com.pocketvault.app.ui.components.MoneyFormat.format(p.grossYtdCents, true)}, Match: ${com.pocketvault.app.ui.components.MoneyFormat.format(p.employerMatchYtdCents, true)})."
+                _pendingAdpReview.value = p
+                _statusMessage.value = "Imported ${p.year} ADP data — review & confirm the extracted totals."
             }.onFailure {
-                _statusMessage.value = it.message ?: "Could not parse ADP paystub PDF."
+                _statusMessage.value = it.message ?: "Could not parse ADP file."
             }
         }
     }

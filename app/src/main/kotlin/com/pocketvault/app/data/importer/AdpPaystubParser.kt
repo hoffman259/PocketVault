@@ -1,6 +1,11 @@
 package com.pocketvault.app.data.importer
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -37,6 +42,9 @@ object AdpPaystubParser {
 
     // Match currency amounts (comma-formatted or uncommad), excluding percentages like 6.00%
     private val amountRegex = Regex("(?<!\\d)-?\\$?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?!\\d|%)")
+    // Match whole-dollar currency amounts with explicit $ sign on mobile YTD screenshots (e.g. $125,000)
+    private val wholeDollarRegex = Regex("(?<!\\d)-?\\$(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?!\\.\\d|\\d|%)")
+    private val ytdYearRegex = Regex("(?:(20[1-3]\\d)\\s*ytd|ytd\\s*(20[1-3]\\d))", RegexOption.IGNORE_CASE)
     private val explicitPayDateRegex = Regex(
         "(?:pay\\s*date|check\\s*date)\\s*:?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})",
         RegexOption.IGNORE_CASE,
@@ -66,6 +74,59 @@ object AdpPaystubParser {
             stripper.getText(doc).orEmpty()
         }
         return parsePaystubText(rawText, fileName, fallbackDate)
+    }
+
+    /**
+     * Runs 100% on-device ML Kit OCR on a PNG/JPG/WebP screenshot of the ADP YTD screen,
+     * reconstructs horizontal rows by vertical Y-position so left-side labels and right-side
+     * dollar figures stay paired on the same line, and parses the YTD summary.
+     */
+    fun extractAndParseImage(
+        context: Context,
+        inputStream: InputStream,
+        fileName: String = "",
+        fallbackDate: LocalDate = LocalDate.now(),
+    ): AdpPaystubSummary {
+        val bitmap = BitmapFactory.decodeStream(inputStream)
+            ?: error("Could not decode image '$fileName'")
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val visionText = try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            Tasks.await(recognizer.process(image))
+        } finally {
+            recognizer.close()
+            bitmap.recycle()
+        }
+
+        // Collect all OCR lines with bounding boxes and group lines that share the same horizontal row
+        data class OcrRowItem(val top: Int, val left: Int, val height: Int, val text: String)
+        val items = visionText.textBlocks
+            .flatMap { it.lines }
+            .mapNotNull { line ->
+                val box = line.boundingBox ?: return@mapNotNull null
+                val txt = line.text.trim()
+                if (txt.isEmpty()) null else OcrRowItem(box.top, box.left, (box.bottom - box.top).coerceAtLeast(12), txt)
+            }
+            .sortedWith(compareBy<OcrRowItem> { it.top }.thenBy { it.left })
+
+        val rows = mutableListOf<MutableList<OcrRowItem>>()
+        for (item in items) {
+            val matchRow = rows.lastOrNull { row ->
+                val ref = row.first()
+                val tolerance = (maxOf(ref.height, item.height) * 0.65).toInt().coerceAtLeast(14)
+                kotlin.math.abs(item.top - ref.top) <= tolerance
+            }
+            if (matchRow != null) {
+                matchRow += item
+            } else {
+                rows += mutableListOf(item)
+            }
+        }
+
+        val reconstructedText = rows.joinToString("\n") { row ->
+            row.sortedBy { it.left }.joinToString("   ") { it.text }
+        }
+        return parsePaystubText(reconstructedText, fileName, fallbackDate)
     }
 
     fun looksLikePaystub(rawText: String): Boolean {
@@ -197,12 +258,29 @@ object AdpPaystubParser {
         for (i in lines.indices) {
             val line = lines[i]
             val segments = extractLabelAmountSegments(line).ifEmpty {
-                // Handle PDFBox column breaks where the label is on one line and the amounts are on the next
-                if (i + 1 < lines.size) {
+                // Handle PDFBox/OCR column breaks where the label is on one line and the amount is on the next
+                // (or amount on the previous line, as on ADP Mobile YTD cards).
+                val nextSeg = if (i + 1 < lines.size) {
                     val nextLine = lines[i + 1]
                     val nextAmounts = extractAmountsCents(nextLine)
-                    if (nextAmounts.isNotEmpty() && nextLine.replace(amountRegex, "").trim().length <= 6) {
+                    val strippedNext = nextLine.replace(amountRegex, "").replace(wholeDollarRegex, "").trim()
+                    if (nextAmounts.isNotEmpty() && strippedNext.length <= 6) {
                         listOf(line to nextAmounts)
+                    } else {
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                if (nextSeg.isNotEmpty()) {
+                    nextSeg
+                } else if (i > 0) {
+                    val prevLine = lines[i - 1]
+                    val prevAmounts = extractAmountsCents(prevLine)
+                    val strippedPrev = prevLine.replace(amountRegex, "").replace(wholeDollarRegex, "").trim()
+                    val strippedCurr = line.replace(amountRegex, "").replace(wholeDollarRegex, "").trim()
+                    if (prevAmounts.isNotEmpty() && strippedPrev.length <= 6 && strippedCurr.length >= 4) {
+                        listOf(line to prevAmounts)
                     } else {
                         emptyList()
                     }
@@ -233,6 +311,7 @@ object AdpPaystubParser {
                         lower.startsWith("total gross") ||
                         lower.startsWith("gross earnings") ||
                         lower.startsWith("total earnings") ||
+                        lower.startsWith("total pay") ||
                         lower.startsWith("ytd gross") ||
                         Regex("^gross\\b").containsMatchIn(lower) -> {
                         if (hasMultiAmounts) {
@@ -241,7 +320,7 @@ object AdpPaystubParser {
                             grossYtdSingleCol = maxOf(grossYtdSingleCol, ytdAmt)
                         }
                     }
-                    lower.startsWith("net pay") || lower.startsWith("total net") -> {
+                    lower.startsWith("net pay") || lower.startsWith("total net") || lower.startsWith("take home") -> {
                         if (hasMultiAmounts || netPayYtd == 0L) {
                             netPayYtd = maxOf(netPayYtd, ytdAmt)
                         }
@@ -313,9 +392,17 @@ object AdpPaystubParser {
         val candidate = explicitPayDateRegex.find(rawText)?.groupValues?.getOrNull(1)
             ?: periodEndingRegex.find(rawText)?.groupValues?.getOrNull(1)
             ?: anyDateRegex.find(rawText)?.groupValues?.getOrNull(1)
-            ?: return null
-        for (fmt in dateFormatters) {
-            runCatching { return LocalDate.parse(candidate.trim(), fmt) }
+        if (candidate != null) {
+            for (fmt in dateFormatters) {
+                runCatching { return LocalDate.parse(candidate.trim(), fmt) }
+            }
+        }
+        val ytdMatch = ytdYearRegex.find(rawText)
+        val ytdYear = (ytdMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: ytdMatch?.groupValues?.getOrNull(2)?.takeIf { it.isNotBlank() })?.toIntOrNull()
+        if (ytdYear != null) {
+            val today = LocalDate.now()
+            return if (ytdYear == today.year) today else LocalDate.of(ytdYear, 12, 31)
         }
         return null
     }
@@ -326,7 +413,9 @@ object AdpPaystubParser {
      * each column with its own adjacent amounts instead of leaking across columns.
      */
     private fun extractLabelAmountSegments(line: String): List<Pair<String, List<Long>>> {
-        val matches = amountRegex.findAll(line).toList()
+        val matches = amountRegex.findAll(line).toList().ifEmpty {
+            wholeDollarRegex.findAll(line).toList()
+        }
         if (matches.isEmpty()) return emptyList()
 
         val result = mutableListOf<Pair<String, List<Long>>>()
@@ -365,6 +454,9 @@ object AdpPaystubParser {
             ?.toLong()
     }
 
-    private fun extractAmountsCents(line: String): List<Long> =
-        amountRegex.findAll(line).mapNotNull { parseAmountTokenCents(it.value) }.toList()
+    private fun extractAmountsCents(line: String): List<Long> {
+        val decimal = amountRegex.findAll(line).mapNotNull { parseAmountTokenCents(it.value) }.toList()
+        if (decimal.isNotEmpty()) return decimal
+        return wholeDollarRegex.findAll(line).mapNotNull { parseAmountTokenCents(it.value) }.toList()
+    }
 }

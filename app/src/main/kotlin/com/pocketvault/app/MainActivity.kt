@@ -149,6 +149,7 @@ private fun PocketVaultRoot(
     val ollamaModels by viewModel.ollamaModels.collectAsState()
     val updateInfo by viewModel.updateInfo.collectAsState()
     val downloadProgressPct by viewModel.downloadProgressPct.collectAsState()
+    val pendingAdpReview by viewModel.pendingAdpReview.collectAsState()
     var importAccountTarget by remember { mutableStateOf("acct_default_import") }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -241,7 +242,11 @@ private fun PocketVaultRoot(
     fun launchAdpPaystubPicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/pdf"
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/pdf", "image/png", "image/jpeg", "image/webp", "image/*"),
+            )
         }
         runCatching {
             adpPaystubLauncher.launch(intent)
@@ -251,9 +256,9 @@ private fun PocketVaultRoot(
                 type = "*/*"
             }
             runCatching {
-                adpPaystubLauncher.launch(Intent.createChooser(fallback, "Choose ADP Paystub PDF"))
+                adpPaystubLauncher.launch(Intent.createChooser(fallback, "Choose ADP Paystub PDF or PNG"))
             }.onFailure { err ->
-                viewModel.showMessage("Could not open PDF picker: ${err.message}")
+                viewModel.showMessage("Could not open file picker: ${err.message}")
             }
         }
     }
@@ -468,7 +473,12 @@ private fun PocketVaultRoot(
                     onSaveAccountLayout = { ids, groups -> viewModel.saveAccountLayout(ids, groups) },
                     onOpenCashFlowDetail = { showCashFlowDetail = true },
                     onUploadAdpPaystub = { launchAdpPaystubPicker() },
-                    onSaveAdpPaystub = { viewModel.saveAdpPaystubSummary(it) },
+                    onSaveAdpPaystub = {
+                        viewModel.saveAdpPaystubSummary(it)
+                        viewModel.clearPendingAdpReview()
+                    },
+                    pendingAdpReview = pendingAdpReview,
+                    onDismissAdpReview = { viewModel.clearPendingAdpReview() },
                     onUploadTaxForm = { launchTaxFormPicker() },
                     onSaveTaxForm = { viewModel.saveTaxFormSummary(it) },
                     onDeleteTaxForm = { id, label -> viewModel.deleteTaxForm(id, label) },

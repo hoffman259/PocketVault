@@ -841,10 +841,23 @@ class VaultRepository(private val appContext: Context) {
             val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
             runCatching {
                 val stream = appContext.contentResolver.openInputStream(uri)
-                    ?: error("Could not open paystub PDF")
-                val parsed = stream.use { AdpPaystubParser.extractAndParse(appContext, it, fileName) }
-                if (parsed.grossYtdCents == 0L && parsed.retirementYtdCents == 0L && parsed.employerMatchYtdCents == 0L) {
-                    error("Could not find Gross, Retirement, or Employer Match figures in '$fileName'. You can also enter them manually via Edit Numbers.")
+                    ?: error("Could not open ADP file")
+                val mimeType = appContext.contentResolver.getType(uri).orEmpty().lowercase()
+                val lowerName = fileName.lowercase()
+                val isImage = mimeType.startsWith("image/") ||
+                    lowerName.endsWith(".png") ||
+                    lowerName.endsWith(".jpg") ||
+                    lowerName.endsWith(".jpeg") ||
+                    lowerName.endsWith(".webp")
+                val parsed = stream.use {
+                    if (isImage) {
+                        AdpPaystubParser.extractAndParseImage(appContext, it, fileName)
+                    } else {
+                        AdpPaystubParser.extractAndParse(appContext, it, fileName)
+                    }
+                }
+                if (parsed.grossYtdCents == 0L && parsed.retirementYtdCents == 0L && parsed.employerMatchYtdCents == 0L && parsed.taxesYtdCents == 0L) {
+                    error("Could not find Gross, Taxes, Retirement, or Employer Match figures in '$fileName'. You can also enter them manually via Edit.")
                 }
                 val currentMap = parseAdpPaystubsJson(database.getSetting(VaultSettingsKeys.ADP_PAYSTUB_SUMMARIES)).toMutableMap()
                 currentMap[parsed.year] = parsed

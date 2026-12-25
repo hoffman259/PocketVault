@@ -22,8 +22,8 @@ android {
     applicationId = "com.pocketvault.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 45
-    versionName = "1.3.37"
+    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 46
+    versionName = "1.3.38"
   }
 
   signingConfigs {
@@ -99,8 +99,9 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.kotlinx.serialization.json)
 
-  // On-device PDF text extraction
+  // On-device PDF text extraction & offline screenshot OCR (ML Kit)
   implementation(libs.pdfbox.android)
+  implementation("com.google.mlkit:text-recognition:16.0.1")
 
   // Biometric unlock & optional background sync
   implementation(libs.androidx.biometric)

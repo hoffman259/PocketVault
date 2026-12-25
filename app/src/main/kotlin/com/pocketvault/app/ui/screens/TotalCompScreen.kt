@@ -71,6 +71,8 @@ fun TotalCompContent(
     state: VaultState,
     onUploadAdpPaystub: () -> Unit = {},
     onSaveAdpPaystub: (AdpPaystubSummary) -> Unit = {},
+    pendingAdpReview: AdpPaystubSummary? = null,
+    onDismissAdpReview: () -> Unit = {},
     onUploadTaxForm: () -> Unit = {},
     onSaveTaxForm: (TaxFormSummary) -> Unit = {},
     onDeleteTaxForm: (formId: String, label: String) -> Unit = { _, _ -> },
@@ -207,7 +209,7 @@ fun TotalCompContent(
                     Button(onClick = onUploadAdpPaystub) {
                         Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("ADP Paystub")
+                        Text("ADP PDF / PNG")
                     }
                     OutlinedButton(onClick = onUploadTaxForm) {
                         Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1100,19 +1102,33 @@ fun TotalCompContent(
         )
     }
 
-    if (showEditAdpDialog) {
+    val activeAdpForEdit = pendingAdpReview ?: if (showEditAdpDialog) adpStub else null
+    if (showEditAdpDialog || pendingAdpReview != null) {
+        val targetYear = pendingAdpReview?.year ?: selectedYear
+        val targetLabel = if (targetYear == currentYear) "$targetYear YTD" else "$targetYear"
         fun centsToField(c: Long): String = if (c > 0L) "%.2f".format(c / 100.0) else ""
         fun fieldToCents(s: String): Long = ((s.replace("$", "").replace(",", "").trim().toDoubleOrNull() ?: 0.0) * 100.0).toLong()
 
-        var grossStr by remember(adpStub, selectedYear) { mutableStateOf(centsToField(adpStub?.grossYtdCents ?: 0L)) }
-        var taxesStr by remember(adpStub, selectedYear) { mutableStateOf(centsToField(adpStub?.taxesYtdCents ?: 0L)) }
-        var benefitsStr by remember(adpStub, selectedYear) { mutableStateOf(centsToField(adpStub?.benefitsYtdCents ?: 0L)) }
-        var retirementStr by remember(adpStub, selectedYear) { mutableStateOf(centsToField(adpStub?.retirementYtdCents ?: 0L)) }
-        var matchStr by remember(adpStub, selectedYear) { mutableStateOf(centsToField(adpStub?.employerMatchYtdCents ?: 0L)) }
+        var grossStr by remember(activeAdpForEdit, targetYear) { mutableStateOf(centsToField(activeAdpForEdit?.grossYtdCents ?: 0L)) }
+        var taxesStr by remember(activeAdpForEdit, targetYear) { mutableStateOf(centsToField(activeAdpForEdit?.taxesYtdCents ?: 0L)) }
+        var benefitsStr by remember(activeAdpForEdit, targetYear) { mutableStateOf(centsToField(activeAdpForEdit?.benefitsYtdCents ?: 0L)) }
+        var retirementStr by remember(activeAdpForEdit, targetYear) { mutableStateOf(centsToField(activeAdpForEdit?.retirementYtdCents ?: 0L)) }
+        var matchStr by remember(activeAdpForEdit, targetYear) { mutableStateOf(centsToField(activeAdpForEdit?.employerMatchYtdCents ?: 0L)) }
 
         AlertDialog(
-            onDismissRequest = { showEditAdpDialog = false },
-            title = { Text("ADP Paystub Totals ($yearLabel)") },
+            onDismissRequest = {
+                showEditAdpDialog = false
+                onDismissAdpReview()
+            },
+            title = {
+                Text(
+                    if (pendingAdpReview != null) {
+                        "Verify Imported ADP Totals ($targetLabel)"
+                    } else {
+                        "ADP Paystub Totals ($targetLabel)"
+                    },
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1162,23 +1178,29 @@ fun TotalCompContent(
                     onClick = {
                         onSaveAdpPaystub(
                             AdpPaystubSummary(
-                                year = selectedYear,
+                                year = targetYear,
                                 payDateIso = LocalDate.now().toString(),
-                                fileName = adpStub?.fileName ?: "Manual ADP Entry",
+                                fileName = activeAdpForEdit?.fileName ?: "Manual ADP Entry",
                                 grossYtdCents = fieldToCents(grossStr),
                                 taxesYtdCents = fieldToCents(taxesStr),
                                 benefitsYtdCents = fieldToCents(benefitsStr),
                                 retirementYtdCents = fieldToCents(retirementStr),
                                 employerMatchYtdCents = fieldToCents(matchStr),
-                                netPayYtdCents = adpStub?.netPayYtdCents ?: 0L,
+                                netPayYtdCents = activeAdpForEdit?.netPayYtdCents ?: 0L,
                             ),
                         )
                         showEditAdpDialog = false
+                        onDismissAdpReview()
                     },
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { showEditAdpDialog = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = {
+                        showEditAdpDialog = false
+                        onDismissAdpReview()
+                    },
+                ) { Text("Cancel") }
             },
         )
     }

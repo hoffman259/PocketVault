@@ -1401,4 +1401,29 @@ class PocketVaultCoreTest {
         assertEquals(937_500L, parsed.employerMatchYtdCents)
         assertEquals(432_000L, parsed.benefitsYtdCents)
     }
+
+    @Test
+    fun adpPaystubParserHandlesMobileYtdScreenshotOcrText() {
+        val adpMobileScreenshotOcr = """
+            2026 YTD
+            Gross Pay   $128,450.25
+            Take Home   $72,110.00
+            Taxes   $35,200.50
+            Benefits   $4,890.00
+            Retirement   $16,249.75
+            ADP RS Employer Match   $9,120.00
+        """.trimIndent()
+
+        val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(
+            adpMobileScreenshotOcr,
+            "adp_ytd_screenshot.png",
+        )
+        assertEquals(2026, parsed.year)
+        assertEquals(12_845_025L, parsed.grossYtdCents)
+        assertEquals(7_211_000L, parsed.netPayYtdCents)
+        assertEquals(3_520_050L, parsed.taxesYtdCents)
+        assertEquals(489_000L, parsed.benefitsYtdCents)
+        assertEquals(1_624_975L, parsed.retirementYtdCents)
+        assertEquals(912_000L, parsed.employerMatchYtdCents)
+    }
 }
