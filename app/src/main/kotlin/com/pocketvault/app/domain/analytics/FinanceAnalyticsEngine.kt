@@ -1716,9 +1716,17 @@ object FinanceAnalyticsEngine {
             "payment thank you",
             "autopay",
             "card payment",
+            "card pmt",
+            "crcardpmt",
             "credit crd",
+            "credit card",
             "mobile pymt",
             "online payment",
+            "online pmt",
+            "ach pmt",
+            "epay",
+            "e-pay",
+            "payment to",
             "transfer to",
             "transfer from",
             "internal transfer",
@@ -1738,20 +1746,76 @@ object FinanceAnalyticsEngine {
             "collegebound",
             "brightstart",
             "capital one mobile",
+            "capital one 360",
+            "capital one sav",
+            "360 performance",
+            "360 savings",
             "chase card",
             "amex epayment",
             "citi card",
             "discover e-payment",
+            "robinhood",
+            "etrade",
+            "e*trade",
+            "betterment",
+            "wealthfront",
+            "merrill",
         )
-        val earlierCashTxs = dedupeOverlappingTransactions(
+        val preAnchorNonInvTxs = dedupeOverlappingTransactions(
             transactions.filter { tx ->
-                if (tx.isTransfer || !tx.postedDate.isBefore(anchorDate)) return@filter false
-                if (tx.accountId in investmentAccountIds) return@filter false
-                if (catMap[tx.categoryId]?.isTransfer == true) return@filter false
-                val text = "${tx.merchant} ${tx.rawDescription}".lowercase()
-                transferKeywords.none { kw -> text.contains(kw) }
+                !tx.isTransfer &&
+                    tx.postedDate.isBefore(anchorDate) &&
+                    tx.accountId !in investmentAccountIds &&
+                    catMap[tx.categoryId]?.isTransfer != true
             },
         )
+
+        // Exclude unmarked internal transfer pairs (same absolute amount, opposite sign,
+        // different accounts, within ±4 days) so one-sided keyword filtering can't create fake spend/income.
+        val pairedTransferIds = mutableSetOf<String>()
+        val negTxs = preAnchorNonInvTxs.filter { it.amountCents < 0L }
+        val posTxs = preAnchorNonInvTxs.filter { it.amountCents > 0L }
+        val usedPosIds = mutableSetOf<String>()
+        for (neg in negTxs) {
+            val targetAmt = abs(neg.amountCents)
+            if (targetAmt < 5_000L) continue // only match transfers >= $50
+            val match = posTxs.firstOrNull { pos ->
+                pos.id !in usedPosIds &&
+                    pos.accountId != neg.accountId &&
+                    pos.amountCents == targetAmt &&
+                    abs(java.time.temporal.ChronoUnit.DAYS.between(neg.postedDate, pos.postedDate)) <= 4L
+            }
+            if (match != null) {
+                pairedTransferIds += neg.id
+                pairedTransferIds += match.id
+                usedPosIds += match.id
+            }
+        }
+
+        val earlierCashTxsRaw = preAnchorNonInvTxs.filter { tx ->
+            if (tx.id in pairedTransferIds) return@filter false
+            val text = "${tx.merchant} ${tx.rawDescription}".lowercase()
+            transferKeywords.none { kw -> text.contains(kw) }
+        }
+
+        // Guard against partial-account history inflation (e.g. a credit card CSV starting in Jan 2025
+        // while checking/payroll history only starts in Apr 2025): walking backward through expense-only
+        // months with zero recorded income adds phantom cash onto earlier months and creates a false drop.
+        val incomeLikeEarlierTxs = earlierCashTxsRaw.filter { tx ->
+            tx.amountCents >= 20_000L && !isExpenseRefund(tx, catMap)
+        }
+        val earliestIncomeDate = incomeLikeEarlierTxs.minOfOrNull { it.postedDate }
+        val monthsWithIncome = incomeLikeEarlierTxs.map { YearMonth.from(it.postedDate) }.toSet()
+
+        val earlierCashTxs = earlierCashTxsRaw.filter { tx ->
+            if (earliestIncomeDate != null && tx.postedDate.isBefore(earliestIncomeDate)) {
+                false
+            } else if (monthsWithIncome.isNotEmpty() && tx.amountCents < 0L && YearMonth.from(tx.postedDate) !in monthsWithIncome) {
+                false
+            } else {
+                true
+            }
+        }
 
         // 3. Prepare sorted market price trees for O(log N) floor lookup across weekends/holidays
         val priceTrees: Map<String, java.util.TreeMap<LocalDate, Double>> = marketPricesBySymbol
@@ -1815,12 +1879,10 @@ object FinanceAnalyticsEngine {
                 combined.contains("retirement")
         }
 
-        val retirementAccountsNoHoldings = accounts.filter { acct ->
-            acct.id in investmentAccountIds &&
-                isRetirementAccount(acct) &&
-                holdings.none { it.accountId == acct.id }
+        val allRetirementAccounts = accounts.filter { acct ->
+            acct.id in investmentAccountIds && isRetirementAccount(acct)
         }
-        val totalRetirementNoHoldingsBal = retirementAccountsNoHoldings
+        val totalRetirementBal = allRetirementAccounts
             .sumOf { (anchorBalancePerAcct[it.id] ?: it.balanceCents).coerceAtLeast(0L) }
 
         // Compute average daily retirement contribution (employee + match) per calendar year
@@ -1877,6 +1939,11 @@ object FinanceAnalyticsEngine {
             for (acct in accounts.filter { it.id in investmentAccountIds }) {
                 val acctAnchorBal = anchorBalancePerAcct[acct.id] ?: signedBalance(acct.id, acct.balanceCents)
                 val acctHoldings = holdingsByAccount[acct.id].orEmpty()
+                val shareOfRetirement = if (acct in allRetirementAccounts && totalRetirementBal > 0L) {
+                    acctAnchorBal.coerceAtLeast(0L).toDouble() / totalRetirementBal.toDouble()
+                } else {
+                    0.0
+                }
 
                 if (acctHoldings.isNotEmpty()) {
                     val holdingsTotal = acctHoldings.sumOf { it.marketValueCents }
@@ -1904,29 +1971,35 @@ object FinanceAnalyticsEngine {
                         Triple((h.marketValueCents * scaleFactor), tree, anchorPrice)
                     }
 
-                    var d = anchorDate.minusDays(1)
-                    while (!d.isBefore(startDate)) {
-                        var acctVal = uninvestedCash.toDouble()
+                    fun holdingsPriceIndexOn(date: LocalDate): Double {
+                        var v = uninvestedCash.toDouble()
                         for ((scaledAnchorVal, tree, anchorPrice) in resolvedHoldings) {
                             if (tree != null && anchorPrice != null && anchorPrice > 0.0) {
-                                val p = priceOnOrBefore(tree, d) ?: anchorPrice
-                                acctVal += scaledAnchorVal * (p / anchorPrice)
+                                val p = priceOnOrBefore(tree, date) ?: anchorPrice
+                                v += scaledAnchorVal * (p / anchorPrice)
                             } else {
-                                acctVal += scaledAnchorVal
+                                v += scaledAnchorVal
                             }
                         }
-                        dailyInvestments[d] = (dailyInvestments[d] ?: 0L) + acctVal.toLong()
+                        return v
+                    }
+
+                    var runningBal = acctAnchorBal.toDouble()
+                    var nextDayIndex = holdingsPriceIndexOn(anchorDate)
+                    var d = anchorDate.minusDays(1)
+                    while (!d.isBefore(startDate)) {
+                        val nextDay = d.plusDays(1)
+                        val currIndex = holdingsPriceIndexOn(d)
+                        val ratio = if (nextDayIndex > 0.0) currIndex / nextDayIndex else 1.0
+                        val dailyContrib = (dailyRetirementContribByYear[nextDay.year] ?: 0.0) * shareOfRetirement
+                        runningBal = ((runningBal - dailyContrib) * ratio).coerceAtLeast(0.0)
+                        dailyInvestments[d] = (dailyInvestments[d] ?: 0L) + runningBal.toLong()
+                        nextDayIndex = currIndex
                         d = d.minusDays(1)
                     }
                 } else {
                     // Investment / 401(k) / 529 account with no individual holdings:
                     // Walk backward using SPY market benchmark + proportional 401(k) contributions
-                    val shareOfRetirement = if (acct in retirementAccountsNoHoldings && totalRetirementNoHoldingsBal > 0L) {
-                        acctAnchorBal.coerceAtLeast(0L).toDouble() / totalRetirementNoHoldingsBal.toDouble()
-                    } else {
-                        0.0
-                    }
-
                     var runningBal = acctAnchorBal.toDouble()
                     var d = anchorDate.minusDays(1)
                     while (!d.isBefore(startDate)) {

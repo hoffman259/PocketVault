@@ -922,4 +922,93 @@ class PocketVaultCoreTest {
         assertFalse(interestTotal.isGrossAdjusted)
         assertEquals(2_500L, interestTotal.displayTotalCents)
     }
+
+    @Test
+    fun netWorthBackfillDoesNotInflateJan2025FromExpenseOnlyMonthsOrUnmarkedTransfers() {
+        val accounts = listOf(
+            Account("chk", null, "Checking", "Bank", AccountType.CHECKING, 2_000_000L), // $20,000
+            Account("sav", null, "High Yield Savings", "Bank", AccountType.SAVINGS, 3_000_000L), // $30,000
+            Account("cc", null, "Rewards Card", "CardBank", AccountType.CREDIT_CARD, 200_000L), // -$2,000
+        )
+        // Credit card CSV starts in Jan 2025 (expenses only), while checking payroll starts in Apr 2025
+        val txs = listOf(
+            Transaction("cc_jan", null, "fcc1", "cc", LocalDate.of(2025, 1, 15), -400_000L, "Groceries", "GROCERIES", DefaultCategories.GROCERIES),
+            Transaction("cc_feb", null, "fcc2", "cc", LocalDate.of(2025, 2, 15), -400_000L, "Travel", "TRAVEL", DefaultCategories.TRAVEL),
+            Transaction("cc_mar", null, "fcc3", "cc", LocalDate.of(2025, 3, 15), -400_000L, "Shopping", "SHOPPING", DefaultCategories.SHOPPING),
+            // Checking starts Apr 2025 with income + unmarked transfer to savings
+            Transaction("pay_apr", null, "fpay1", "chk", LocalDate.of(2025, 4, 15), 500_000L, "Employer Payroll", "PAYROLL", DefaultCategories.INCOME),
+            Transaction("cc_apr", null, "fcc4", "cc", LocalDate.of(2025, 4, 18), -300_000L, "Dining", "DINING", DefaultCategories.DINING),
+            Transaction("xfer_out", null, "fx1", "chk", LocalDate.of(2025, 4, 20), -800_000L, "Bank Move", "ACH DEBIT", DefaultCategories.UNCATEGORIZED),
+            Transaction("xfer_in", null, "fx2", "sav", LocalDate.of(2025, 4, 21), 800_000L, "Bank Move", "ACH CREDIT", DefaultCategories.UNCATEGORIZED),
+        )
+
+        val summary = FinanceAnalyticsEngine.computePortfolioSummary(
+            accounts = accounts,
+            holdings = emptyList(),
+            snapshots = emptyList(),
+            transactions = txs,
+            referenceDate = LocalDate.of(2025, 5, 1),
+            categories = DefaultCategories.all,
+        )
+
+        // Net worth on May 1 is $20k + $30k - $2k = $48k.
+        // Only Apr's balanced cash flow (+$5k - $3k = +$2k) should walk backward -> $46k.
+        // Jan-Mar expense-only credit card charges (-$12k) and the unmarked $8k transfer pair must NOT inflate Jan 2025.
+        val janPt = summary.netWorthHistory.first()
+        val endPt = summary.netWorthHistory.last()
+        assertEquals(4_800_000L, endPt.netWorthCents)
+        assertEquals(4_600_000L, janPt.netWorthCents)
+    }
+
+    @Test
+    fun retirementAccountWithHoldingsStepsDown401kContributionsWalkingBackward() {
+        val accounts = listOf(
+            Account("k401", null, "ADP 401k", "ADP", AccountType.RETIREMENT, 10_000_000L), // $100,000
+        )
+        val holdings = listOf(
+            com.pocketvault.app.data.model.Holding(
+                id = "h1",
+                accountId = "k401",
+                symbol = "VTI",
+                name = "Vanguard Total Stock",
+                shares = 100.0,
+                marketValueCents = 10_000_000L,
+            ),
+        )
+        // Flat market prices so only 401(k) contributions affect the historical value
+        val flatPrices = mapOf(
+            "VTI" to mapOf(
+                LocalDate.of(2025, 1, 1) to 100.0,
+                LocalDate.of(2025, 12, 31) to 100.0,
+            ),
+            "SPY" to mapOf(
+                LocalDate.of(2025, 1, 1) to 100.0,
+                LocalDate.of(2025, 12, 31) to 100.0,
+            ),
+        )
+        val adp2025 = com.pocketvault.app.data.importer.AdpPaystubSummary(
+            year = 2025,
+            payDateIso = "2025-12-31",
+            grossYtdCents = 12_000_000L,
+            retirementYtdCents = 1_500_000L, // $15k employee
+            employerMatchYtdCents = 500_000L, // $5k match -> $20k total/yr
+        )
+
+        val summary = FinanceAnalyticsEngine.computePortfolioSummary(
+            accounts = accounts,
+            holdings = holdings,
+            snapshots = emptyList(),
+            transactions = emptyList(),
+            referenceDate = LocalDate.of(2025, 12, 31),
+            categories = DefaultCategories.all,
+            marketPricesBySymbol = flatPrices,
+            adpPaystubsByYear = mapOf(2025 to adp2025),
+        )
+
+        val startPt = summary.netWorthHistory.first { it.date == LocalDate.of(2025, 1, 1) }
+        val endPt = summary.netWorthHistory.last()
+        assertEquals(10_000_000L, endPt.netWorthCents)
+        // Jan 1, 2025 should be ~$80,000 ($100k - $20k annual contributions), NOT $100,000
+        assertTrue("Expected Jan 1 401k near $80k, got ${startPt.netWorthCents}", startPt.netWorthCents in 7_950_000L..8_050_000L)
+    }
 }
