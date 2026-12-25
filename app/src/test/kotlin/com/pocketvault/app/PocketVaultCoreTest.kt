@@ -1301,4 +1301,56 @@ class PocketVaultCoreTest {
         assertEquals(2_900_000L, resolved.combinedTaxesCents)
         assertEquals(15_300_000L, resolved.combinedNetAfterTaxesCents)
     }
+
+    @Test
+    fun netWorthExtrapolatesMissingJanToJunPrimaryAndJanToAugFinishPros2025Income() {
+        val accounts = listOf(
+            Account("chk", null, "Checking", "Bank", AccountType.CHECKING, 5_000_000L), // $50,000 today
+        )
+        val txs = mutableListOf<Transaction>()
+        // Monthly expenses of $6,800 across all 12 months of 2025
+        for (m in 1..12) {
+            txs += Transaction("exp_$m", null, "fexp_$m", "chk", LocalDate.of(2025, m, 15), -680_000L, "Living Expenses", "EXPENSES", DefaultCategories.SHOPPING)
+        }
+        // Small non-payroll deposit in Jan so monthsWithIncome wouldn't skip Jan-Jun
+        txs += Transaction("misc_jan", null, "fmisc1", "chk", LocalDate.of(2025, 1, 10), 25_000L, "Rebate Check", "REBATE", DefaultCategories.INCOME)
+
+        // Primary payroll ($1,900 biweekly) only starts July 4, 2025 (missing Jan-Jun)
+        var d = LocalDate.of(2025, 7, 4)
+        var idx = 0
+        while (d.year == 2025) {
+            txs += Transaction("lh_$idx", null, "flh_$idx", "chk", d, 190_000L, "Lighthouse Payroll", "LIGHTHOUSE DIRECT DEP", DefaultCategories.INCOME)
+            d = d.plusDays(14)
+            idx++
+        }
+        // Finish Pros ($1,500 biweekly) only starts Sept 5, 2025 (missing Jan-Aug)
+        var fpDate = LocalDate.of(2025, 9, 5)
+        var fpIdx = 0
+        while (fpDate.year == 2025) {
+            txs += Transaction("fp_$fpIdx", null, "ffp_$fpIdx", "chk", fpDate, 150_000L, "Finish Pros", "FINISH PROS PAYROLL", DefaultCategories.INCOME)
+            fpDate = fpDate.plusDays(14)
+            fpIdx++
+        }
+
+        val summary = FinanceAnalyticsEngine.computePortfolioSummary(
+            accounts = accounts,
+            holdings = emptyList(),
+            snapshots = emptyList(),
+            transactions = txs,
+            referenceDate = LocalDate.of(2025, 12, 31),
+            categories = DefaultCategories.all,
+        )
+
+        val janPt = summary.netWorthHistory.first()
+        val aprPt = summary.netWorthHistory.first { it.date == LocalDate.of(2025, 4, 15) }
+        val endPt = summary.netWorthHistory.last()
+        assertEquals(5_000_000L, endPt.netWorthCents)
+        // With ~$1,900 biweekly Primary + ~$1,500 biweekly Finish Pros (~$7,367/mo) vs $6,800/mo expenses,
+        // Jan 1 -> Apr 15 should NOT show a massive false wealth drop (drop must be < $5,000, not $25k-$80k!)
+        val janToAprDelta = aprPt.netWorthCents - janPt.netWorthCents
+        assertTrue(
+            "Expected no false Jan->Apr drop, got delta=$janToAprDelta (jan=${janPt.netWorthCents}, apr=${aprPt.netWorthCents})",
+            janToAprDelta > -500_000L,
+        )
+    }
 }
