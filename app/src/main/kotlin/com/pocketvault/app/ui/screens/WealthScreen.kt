@@ -257,10 +257,16 @@ private fun WealthOverviewContent(
         val displayName: String,
         val transactions: List<Transaction>,
         val totalCents: Long,
-        val totalsByYear: List<Pair<Int, Long>>,
+        val totalsByYear: List<com.pocketvault.app.domain.analytics.IncomeSourceYearTotal>,
     )
 
-    val incomeGroups = remember(state.transactions, state.categories) {
+    val incomeGroups = remember(
+        state.transactions,
+        state.accounts,
+        state.categories,
+        state.adpPaystubsByYear,
+        state.taxFormsByYear,
+    ) {
         val rawIncome = FinanceAnalyticsEngine.dedupeOverlappingTransactions(
             state.transactions.filter { tx ->
                 !tx.isTransfer &&
@@ -292,19 +298,50 @@ private fun WealthOverviewContent(
             }
         }
 
-        merged.map { (keys, txs) ->
+        val groupTriples = merged.map { (keys, txs) ->
             val sortedTxs = txs.sortedByDescending { it.postedDate }
             val display = TransactionFingerprint.cleanMerchant(sortedTxs.first().merchant)
+            Triple(keys.first(), display, sortedTxs)
+        }
+        val primaryEmployerKey = FinanceAnalyticsEngine.identifyPrimaryEmployerSourceKey(
+            groups = groupTriples,
+            taxFormsByYear = state.taxFormsByYear,
+        )
+        val compSummaryCache = mutableMapOf<Int, com.pocketvault.app.domain.analytics.TotalCompensationSummary>()
+
+        groupTriples.map { (key, display, sortedTxs) ->
+            val combinedLower = "$display $key".lowercase()
+            val isFinishPros = combinedLower.contains("finish pros") || combinedLower.contains("finishpro")
+            val isPrimary = key == primaryEmployerKey
             val byYear = sortedTxs
                 .groupBy { it.postedDate.year }
                 .entries
                 .sortedByDescending { it.key }
-                .map { (y, list) -> y to list.sumOf { it.amountCents } }
+                .map { (y, list) ->
+                    val directDep = list.sumOf { it.amountCents }
+                    val yearSummary = compSummaryCache.getOrPut(y) {
+                        FinanceAnalyticsEngine.computeTotalCompensation(
+                            transactions = state.transactions,
+                            accounts = state.accounts,
+                            categories = state.categories,
+                            year = y,
+                        )
+                    }
+                    FinanceAnalyticsEngine.resolveIncomeSourceYearTotal(
+                        year = y,
+                        directDepositCents = directDep,
+                        isPrimaryEmployer = isPrimary,
+                        isFinishPros = isFinishPros,
+                        yearSummary = yearSummary,
+                        adpPaystubsByYear = state.adpPaystubsByYear,
+                        taxFormsByYear = state.taxFormsByYear,
+                    )
+                }
             IncomeSourceGroup(
-                key = keys.first(),
+                key = key,
                 displayName = display,
                 transactions = sortedTxs,
-                totalCents = sortedTxs.sumOf { it.amountCents },
+                totalCents = byYear.sumOf { it.displayTotalCents },
                 totalsByYear = byYear,
             )
         }.sortedByDescending { it.totalCents }
@@ -584,24 +621,40 @@ private fun WealthOverviewContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                // Yearly & YTD totals row
-                                grp.totalsByYear.forEach { (year, sumCents) ->
-                                    val yearLabel = if (year == currentYear) "$year YTD" else "$year Total"
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = yearLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(
-                                            text = MoneyFormat.format(sumCents),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = PositiveGreen,
-                                        )
+                                // Yearly & YTD totals row (shows actual Gross incl. taxes, 401k, benefits when available)
+                                grp.totalsByYear.forEach { yrTotal ->
+                                    val yearLabel = if (yrTotal.year == currentYear) "${yrTotal.year} YTD" else "${yrTotal.year} Total"
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = yearLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = MoneyFormat.format(yrTotal.displayTotalCents),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = PositiveGreen,
+                                            )
+                                        }
+                                        if (yrTotal.isGrossAdjusted) {
+                                            val parts = buildList {
+                                                add("Checking: ${MoneyFormat.format(yrTotal.directDepositCents, true)}")
+                                                if (yrTotal.taxesCents > 0L) add("Taxes: ${MoneyFormat.format(yrTotal.taxesCents, true)}")
+                                                if (yrTotal.retirement401kCents > 0L) add("401(k): ${MoneyFormat.format(yrTotal.retirement401kCents, true)}")
+                                                if (yrTotal.benefitsCents > 0L) add("Benefits: ${MoneyFormat.format(yrTotal.benefitsCents, true)}")
+                                                if (!yrTotal.sourceNote.isNullOrBlank()) add(yrTotal.sourceNote)
+                                            }
+                                            Text(
+                                                text = parts.joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
                                     }
                                 }
 

@@ -126,13 +126,29 @@ fun TotalCompContent(
     val taxForms401kCents = yearTaxForms.sumOf { it.retirement401kCents }
     val taxFormsBenefitsCents = yearTaxForms.sumOf { it.benefitsHsaCents }
 
-    val projectedAdp = remember(adpStub, summary.cashIncomeItems, projectPostStubDeposits) {
-        adpStub?.let { stub ->
+    val projectedAdp = remember(
+        adpStub,
+        summary.cashIncomeItems,
+        projectPostStubDeposits,
+        selectedYear,
+        state.adpPaystubsByYear,
+        state.taxFormsByYear,
+    ) {
+        if (adpStub != null && adpStub.grossYtdCents > 0L) {
             FinanceAnalyticsEngine.projectAdpBreakdownWithPostStubDeposits(
-                adpStub = stub,
+                adpStub = adpStub,
                 cashIncomeItems = summary.cashIncomeItems,
                 includePostStubProjection = projectPostStubDeposits,
             )
+        } else if (yearTaxForms.none { !FinanceAnalyticsEngine.isFinishProsTaxForm(it) && it.grossWagesCents > 0L }) {
+            FinanceAnalyticsEngine.estimateAdpBreakdownFromPriorYear(
+                year = selectedYear,
+                cashIncomeItems = summary.cashIncomeItems,
+                adpPaystubsByYear = state.adpPaystubsByYear,
+                taxFormsByYear = state.taxFormsByYear,
+            )
+        } else {
+            null
         }
     }
     val yearLabel = if (selectedYear == currentYear) "$selectedYear YTD" else "$selectedYear"
@@ -216,7 +232,10 @@ fun TotalCompContent(
                     Text(
                         text = when {
                             hasPrimaryTaxForms -> "Primary Total Compensation ($yearLabel • W-2 / 1099)"
-                            adpStub != null && adpStub.grossYtdCents > 0L -> "Primary Total Compensation ($yearLabel • Gross + Match)"
+                            projectedAdp != null && projectedAdp.grossCents > 0L && projectedAdp.isEstimatedFromPriorYear ->
+                                "Primary Total Compensation ($yearLabel • Est. Gross + Match)"
+                            projectedAdp != null && projectedAdp.grossCents > 0L ->
+                                "Primary Total Compensation ($yearLabel • Gross + Match)"
                             else -> "Primary Total Compensation ($yearLabel)"
                         },
                         style = MaterialTheme.typography.labelLarge,
@@ -245,7 +264,8 @@ fun TotalCompContent(
                             Text(
                                 text = when {
                                     hasPrimaryTaxForms -> "W-2 / 1099 Gross"
-                                    adpStub != null && adpStub.grossYtdCents > 0L -> "Gross Pay"
+                                    projectedAdp != null && projectedAdp.grossCents > 0L && projectedAdp.isEstimatedFromPriorYear -> "Est. Gross Pay"
+                                    projectedAdp != null && projectedAdp.grossCents > 0L -> "Gross Pay"
                                     else -> "Cash / Payroll"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -397,7 +417,7 @@ fun TotalCompContent(
         }
 
         // ADP Paystub Breakdown Card (Gross, Taxes, Benefits, Retirement, ADP RS Employer Match)
-        if (adpStub != null && projectedAdp != null) {
+        if (projectedAdp != null && projectedAdp.grossCents > 0L) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -413,12 +433,20 @@ fun TotalCompContent(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "ADP Pay Statement ($yearLabel)",
+                                text = if (projectedAdp.isEstimatedFromPriorYear) {
+                                    "Estimated Pay Breakdown ($yearLabel)"
+                                } else {
+                                    "ADP Pay Statement ($yearLabel)"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Stub: ${adpStub.payDateIso}",
+                                text = if (projectedAdp.isEstimatedFromPriorYear) {
+                                    "From ${projectedAdp.estimatedSourceLabel ?: "prior year"}"
+                                } else {
+                                    "Stub: ${adpStub?.payDateIso.orEmpty()}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -431,8 +459,14 @@ fun TotalCompContent(
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                         AdpCategoryRow("Retirement", projectedAdp.retirementCents, accentColor = RetirementPurple)
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("ADP RS Employer Match", projectedAdp.employerMatchCents, accentColor = PositiveGreen)
-                        if (projectedAdp.postStubDepositCount > 0) {
+                        AdpCategoryRow("ADP RS Employer Match", effectiveMatchCents, accentColor = PositiveGreen)
+                        if (projectedAdp.isEstimatedFromPriorYear) {
+                            Text(
+                                text = "Estimated from ${projectedAdp.estimatedSourceLabel ?: "prior year"} ratios applied to $yearLabel direct deposits. Upload an ADP paystub PDF above for exact YTD.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else if (projectedAdp.postStubDepositCount > 0) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

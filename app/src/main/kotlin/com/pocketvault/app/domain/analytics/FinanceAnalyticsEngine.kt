@@ -136,10 +136,23 @@ data class ProjectedAdpBreakdown(
     val employerMatchCents: Long,
     val postStubDepositCount: Int = 0,
     val postStubEstimatedGrossCents: Long = 0L,
+    val isEstimatedFromPriorYear: Boolean = false,
+    val estimatedSourceLabel: String? = null,
 ) {
     val totalCompWithMatchCents: Long
         get() = grossCents + employerMatchCents
 }
+
+data class IncomeSourceYearTotal(
+    val year: Int,
+    val directDepositCents: Long,
+    val displayTotalCents: Long,
+    val taxesCents: Long = 0L,
+    val retirement401kCents: Long = 0L,
+    val benefitsCents: Long = 0L,
+    val isGrossAdjusted: Boolean = false,
+    val sourceNote: String? = null,
+)
 
 data class EmployerMatchEstimate(
     val totalMatchCents: Long,
@@ -1129,6 +1142,302 @@ object FinanceAnalyticsEngine {
         )
     }
 
+    private val incomePayrollKeywords = listOf(
+        "payroll",
+        "direct dep",
+        "dir dep",
+        "salary",
+        "adp",
+        "gusto",
+        "workday",
+        "paycheck",
+        "bonus",
+        "wages",
+        "employer",
+        "pay ",
+    )
+
+    private val incomeNonPayrollNoise = listOf(
+        "interest",
+        "dividend",
+        "refund",
+        "return",
+        "rebate",
+        "cashback",
+        "cash back",
+        "zelle",
+        "venmo",
+        "paypal",
+        "reimb",
+        "tax ref",
+        "irs treas",
+    )
+
+    /**
+     * When a year (such as the current YTD year) has checking payroll deposits but no ADP paystub
+     * or W-2 uploaded for that year yet, estimates YTD Gross, Taxes, Benefits, 401(k), and Employer Match
+     * using the most recent prior year's ADP paystub or primary W-2 ratios.
+     */
+    fun estimateAdpBreakdownFromPriorYear(
+        year: Int,
+        cashIncomeItems: List<Transaction>,
+        adpPaystubsByYear: Map<Int, com.pocketvault.app.data.importer.AdpPaystubSummary>,
+        taxFormsByYear: Map<Int, List<com.pocketvault.app.data.importer.TaxFormSummary>>,
+    ): ProjectedAdpBreakdown? {
+        val yearCash = cashIncomeItems.filter { it.postedDate.year == year }
+        if (yearCash.isEmpty()) return null
+
+        val recurringPayrollKeys = yearCash
+            .filter { it.amountCents >= 50_000L }
+            .groupBy { recurringMerchantKey(it) }
+            .filter { (key, list) -> key.isNotEmpty() && list.size >= 2 }
+            .keys
+
+        var payrollDeposits = yearCash.filter { tx ->
+            if (tx.amountCents < 50_000L) return@filter false
+            val text = "${tx.merchant} ${tx.rawDescription}".lowercase()
+            if (incomeNonPayrollNoise.any { kw -> text.contains(kw) }) return@filter false
+            val mKey = recurringMerchantKey(tx)
+            mKey in recurringPayrollKeys || incomePayrollKeywords.any { kw -> text.contains(kw) }
+        }
+        if (payrollDeposits.isEmpty()) {
+            // Early in the year there may only be 1 paycheck so far without explicit payroll keywords
+            payrollDeposits = yearCash.filter { tx ->
+                if (tx.amountCents < 100_000L) return@filter false
+                val text = "${tx.merchant} ${tx.rawDescription}".lowercase()
+                incomeNonPayrollNoise.none { kw -> text.contains(kw) }
+            }
+        }
+        val payrollNetSum = payrollDeposits.sumOf { it.amountCents }
+        if (payrollNetSum <= 0L) return null
+
+        // Priority 1: Most recent prior-year ADP paystub with Gross YTD
+        val priorStub = adpPaystubsByYear
+            .filter { (yr, stub) -> yr < year && stub.grossYtdCents > 0L }
+            .maxByOrNull { it.key }
+            ?.value
+
+        if (priorStub != null) {
+            val impliedNet = priorStub.netPayYtdCents.takeIf { it > 0L }
+                ?: (priorStub.grossYtdCents - priorStub.taxesYtdCents - priorStub.benefitsYtdCents - priorStub.retirementYtdCents)
+                    .coerceAtLeast(1L)
+            val grossPerNet = (priorStub.grossYtdCents.toDouble() / impliedNet.toDouble()).coerceIn(1.0, 2.5)
+            val taxRate = priorStub.taxesYtdCents.toDouble() / priorStub.grossYtdCents.toDouble()
+            val benefitsRate = priorStub.benefitsYtdCents.toDouble() / priorStub.grossYtdCents.toDouble()
+            val retirementRate = priorStub.retirementYtdCents.toDouble() / priorStub.grossYtdCents.toDouble()
+            val matchRate = priorStub.employerMatchYtdCents.toDouble() / priorStub.grossYtdCents.toDouble()
+
+            val estGross = (payrollNetSum * grossPerNet).toLong()
+            return ProjectedAdpBreakdown(
+                grossCents = estGross,
+                taxesCents = (estGross * taxRate).toLong(),
+                benefitsCents = (estGross * benefitsRate).toLong(),
+                retirementCents = (estGross * retirementRate).toLong(),
+                employerMatchCents = (estGross * matchRate).toLong(),
+                isEstimatedFromPriorYear = true,
+                estimatedSourceLabel = "${priorStub.year} ADP paystub",
+            )
+        }
+
+        // Priority 2: Most recent prior-year primary W-2 / 1099
+        val priorTaxEntry = taxFormsByYear
+            .filterKeys { it < year }
+            .entries
+            .sortedByDescending { it.key }
+            .firstNotNullOfOrNull { (yr, forms) ->
+                val primaryForms = forms.filterNot { isFinishProsTaxForm(it) }
+                val gross = primaryForms.sumOf { it.grossWagesCents }
+                if (gross > 0L) yr to primaryForms else null
+            } ?: return null
+
+        val (priorYear, priorForms) = priorTaxEntry
+        val priorGross = priorForms.sumOf { it.grossWagesCents }
+        val priorTaxes = priorForms.sumOf { it.totalTaxesCents }
+        val prior401k = priorForms.sumOf { it.retirement401kCents }
+        val priorBenefits = priorForms.sumOf { it.benefitsHsaCents }
+        val impliedNet = (priorGross - priorTaxes - prior401k - priorBenefits).coerceAtLeast(1L)
+        if (impliedNet >= priorGross) return null
+
+        val grossPerNet = (priorGross.toDouble() / impliedNet.toDouble()).coerceIn(1.0, 2.5)
+        val taxRate = priorTaxes.toDouble() / priorGross.toDouble()
+        val benefitsRate = priorBenefits.toDouble() / priorGross.toDouble()
+        val retirementRate = prior401k.toDouble() / priorGross.toDouble()
+
+        val estGross = (payrollNetSum * grossPerNet).toLong()
+        return ProjectedAdpBreakdown(
+            grossCents = estGross,
+            taxesCents = (estGross * taxRate).toLong(),
+            benefitsCents = (estGross * benefitsRate).toLong(),
+            retirementCents = (estGross * retirementRate).toLong(),
+            employerMatchCents = 0L,
+            isEstimatedFromPriorYear = true,
+            estimatedSourceLabel = "$priorYear W-2",
+        )
+    }
+
+    /**
+     * Identifies which income-source group key represents the primary payroll employer
+     * (excluding Finish Pros and non-payroll income like interest, dividends, or P2P transfers).
+     */
+    fun identifyPrimaryEmployerSourceKey(
+        groups: List<Triple<String, String, List<Transaction>>>, // (key, displayName, txs)
+        taxFormsByYear: Map<Int, List<com.pocketvault.app.data.importer.TaxFormSummary>>,
+    ): String? {
+        val candidates = groups.filter { (key, displayName, _) ->
+            val combined = "$displayName $key".lowercase(java.util.Locale.US)
+            val isFp = combined.contains("finish pros") || combined.contains("finishpro")
+            val isNoise = incomeNonPayrollNoise.any { kw -> combined.contains(kw) }
+            !isFp && !isNoise
+        }
+        if (candidates.isEmpty()) return null
+
+        val primaryPayerTokens = taxFormsByYear.values
+            .flatten()
+            .filterNot { isFinishProsTaxForm(it) }
+            .map { it.payerName.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "") }
+            .filter { it.length >= 4 }
+
+        // 1. Match imported primary W-2 payer name
+        candidates.firstOrNull { (key, displayName, _) ->
+            val compact = "$displayName $key".lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9]"), "")
+            primaryPayerTokens.any { token ->
+                val prefix = token.take(8)
+                compact.contains(prefix) || token.contains(key.take(8))
+            }
+        }?.let { return it.first }
+
+        // 2. Match explicit payroll keywords
+        candidates
+            .filter { (key, displayName, txs) ->
+                val sampleText = (listOf(displayName, key) + txs.take(3).map { "${it.merchant} ${it.rawDescription}" })
+                    .joinToString(" ")
+                    .lowercase(java.util.Locale.US)
+                incomePayrollKeywords.any { kw -> sampleText.contains(kw) }
+            }
+            .maxByOrNull { (_, _, txs) -> txs.sumOf { it.amountCents } }
+            ?.let { return it.first }
+
+        // 3. Fallback: largest recurring source with >= 2 deposits >= $500
+        return candidates
+            .filter { (_, _, txs) -> txs.count { it.amountCents >= 50_000L } >= 2 }
+            .maxByOrNull { (_, _, txs) -> txs.sumOf { it.amountCents } }
+            ?.first
+    }
+
+    /**
+     * Resolves the actual Gross total (including taxes, 401(k), and benefits) for a given
+     * Income by Source group and calendar year, falling back to checking direct deposits when
+     * no paystub, W-2, or 401(k) data applies to that source.
+     */
+    fun resolveIncomeSourceYearTotal(
+        year: Int,
+        directDepositCents: Long,
+        isPrimaryEmployer: Boolean,
+        isFinishPros: Boolean,
+        yearSummary: TotalCompensationSummary,
+        adpPaystubsByYear: Map<Int, com.pocketvault.app.data.importer.AdpPaystubSummary>,
+        taxFormsByYear: Map<Int, List<com.pocketvault.app.data.importer.TaxFormSummary>>,
+    ): IncomeSourceYearTotal {
+        if (isFinishPros) {
+            val fpForms = taxFormsByYear[year].orEmpty().filter { isFinishProsTaxForm(it) }
+            val fpGross = fpForms.sumOf { it.grossWagesCents }
+            val fpTaxes = fpForms.sumOf { it.totalTaxesCents }
+            if (fpGross > 0L) {
+                val display = maxOf(fpGross, directDepositCents)
+                return IncomeSourceYearTotal(
+                    year = year,
+                    directDepositCents = directDepositCents,
+                    displayTotalCents = display,
+                    taxesCents = fpTaxes,
+                    isGrossAdjusted = display > directDepositCents,
+                    sourceNote = "W-2",
+                )
+            }
+            return IncomeSourceYearTotal(
+                year = year,
+                directDepositCents = directDepositCents,
+                displayTotalCents = directDepositCents,
+            )
+        }
+
+        if (!isPrimaryEmployer) {
+            return IncomeSourceYearTotal(
+                year = year,
+                directDepositCents = directDepositCents,
+                displayTotalCents = directDepositCents,
+            )
+        }
+
+        val primaryTaxForms = taxFormsByYear[year].orEmpty().filterNot { isFinishProsTaxForm(it) }
+        val primaryTaxGross = primaryTaxForms.sumOf { it.grossWagesCents }
+        if (primaryTaxForms.isNotEmpty() && primaryTaxGross > 0L) {
+            val display = maxOf(primaryTaxGross, directDepositCents)
+            return IncomeSourceYearTotal(
+                year = year,
+                directDepositCents = directDepositCents,
+                displayTotalCents = display,
+                taxesCents = primaryTaxForms.sumOf { it.totalTaxesCents },
+                retirement401kCents = primaryTaxForms.sumOf { it.retirement401kCents },
+                benefitsCents = primaryTaxForms.sumOf { it.benefitsHsaCents },
+                isGrossAdjusted = display > directDepositCents,
+                sourceNote = "W-2",
+            )
+        }
+
+        val adpStub = adpPaystubsByYear[year]
+        val projectedAdp = if (adpStub != null && adpStub.grossYtdCents > 0L) {
+            projectAdpBreakdownWithPostStubDeposits(
+                adpStub = adpStub,
+                cashIncomeItems = yearSummary.cashIncomeItems,
+                includePostStubProjection = true,
+            )
+        } else {
+            estimateAdpBreakdownFromPriorYear(
+                year = year,
+                cashIncomeItems = yearSummary.cashIncomeItems,
+                adpPaystubsByYear = adpPaystubsByYear,
+                taxFormsByYear = taxFormsByYear,
+            )
+        }
+
+        if (projectedAdp != null && projectedAdp.grossCents > 0L) {
+            val emp401k = maxOf(projectedAdp.retirementCents, yearSummary.employee401kCents)
+            val display = maxOf(projectedAdp.grossCents, directDepositCents)
+            val note = if (projectedAdp.isEstimatedFromPriorYear) {
+                "Est. from ${projectedAdp.estimatedSourceLabel}"
+            } else {
+                "ADP Paystub"
+            }
+            return IncomeSourceYearTotal(
+                year = year,
+                directDepositCents = directDepositCents,
+                displayTotalCents = display,
+                taxesCents = projectedAdp.taxesCents,
+                retirement401kCents = emp401k,
+                benefitsCents = projectedAdp.benefitsCents,
+                isGrossAdjusted = display > directDepositCents,
+                sourceNote = note,
+            )
+        }
+
+        if (yearSummary.employee401kCents > 0L) {
+            return IncomeSourceYearTotal(
+                year = year,
+                directDepositCents = directDepositCents,
+                displayTotalCents = directDepositCents + yearSummary.employee401kCents,
+                retirement401kCents = yearSummary.employee401kCents,
+                isGrossAdjusted = true,
+                sourceNote = "Incl. 401(k)",
+            )
+        }
+
+        return IncomeSourceYearTotal(
+            year = year,
+            directDepositCents = directDepositCents,
+            displayTotalCents = directDepositCents,
+        )
+    }
+
     /**
      * Resolves full YTD Employer Match. Uses ADP paystub (scaled for post-stub deposits) when available;
      * if only partial 401(k) transaction history (e.g. 90-day SimpleFIN window) is present, scales
@@ -1231,7 +1540,7 @@ object FinanceAnalyticsEngine {
         val primaryTotalCompCents = when {
             hasPrimaryTax -> primaryTaxGross
             projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.grossCents + effectiveMatchCents
-            else -> summary.totalCompensationCents
+            else -> summary.cashIncomeCents + effective401kCents + effectiveMatchCents
         }
 
         val finishProsAnnualCompCents = when {

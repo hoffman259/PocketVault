@@ -827,4 +827,99 @@ class PocketVaultCoreTest {
         assertEquals(1_050_000L, y1.totalIncomeCents)
         assertEquals(listOf("i_jun", "i_apr", "i_oct"), y1.incomeTransactions.map { it.id })
     }
+
+    @Test
+    fun estimateAdpBreakdownFromPriorYearUsesPriorW2RatiosForCurrentYtdDeposits() {
+        val txs2026 = listOf(
+            Transaction("p1", null, "fp1", "chk", LocalDate.of(2026, 1, 15), 300_000L, "Lighthouse Payroll", "LIGHTHOUSE DIRECT DEP", DefaultCategories.INCOME),
+            Transaction("p2", null, "fp2", "chk", LocalDate.of(2026, 1, 30), 300_000L, "Lighthouse Payroll", "LIGHTHOUSE DIRECT DEP", DefaultCategories.INCOME),
+        )
+        // Prior 2025 W-2: $100,000 gross, $25,000 taxes, $15,000 401k -> implied net = $60,000 (grossPerNet = 100/60 = 1.6667)
+        val w2_2025 = com.pocketvault.app.data.importer.TaxFormSummary(
+            id = "w2_2025",
+            formType = "W-2",
+            taxYear = 2025,
+            payerName = "Lighthouse Inc",
+            grossWagesCents = 10_000_000L,
+            federalTaxWithheldCents = 1_800_000L,
+            socialSecurityTaxCents = 400_000L,
+            medicareTaxCents = 100_000L,
+            stateTaxWithheldCents = 200_000L,
+            retirement401kCents = 1_500_000L,
+        )
+
+        val est = FinanceAnalyticsEngine.estimateAdpBreakdownFromPriorYear(
+            year = 2026,
+            cashIncomeItems = txs2026,
+            adpPaystubsByYear = emptyMap(),
+            taxFormsByYear = mapOf(2025 to listOf(w2_2025)),
+        )
+
+        assertTrue(est != null)
+        assertTrue(est!!.isEstimatedFromPriorYear)
+        assertEquals("2025 W-2", est.estimatedSourceLabel)
+        // $6,000 net deposits * (100k / 60k) = $10,000 gross, $2,500 taxes, $1,500 401(k)
+        assertEquals(1_000_000L, est.grossCents)
+        assertEquals(250_000L, est.taxesCents)
+        assertEquals(150_000L, est.retirementCents)
+    }
+
+    @Test
+    fun incomeSourceYearTotalIncludesTaxesAnd401kForPrimaryEmployer() {
+        val accounts = listOf(
+            Account("chk", null, "Checking", "Bank", AccountType.CHECKING, 500_000L),
+        )
+        val txs = listOf(
+            Transaction("lh1", null, "flh1", "chk", LocalDate.of(2026, 2, 15), 320_000L, "Lighthouse", "LIGHTHOUSE DIRECT DEP", DefaultCategories.INCOME),
+            Transaction("lh2", null, "flh2", "chk", LocalDate.of(2026, 3, 1), 320_000L, "Lighthouse", "LIGHTHOUSE DIRECT DEP", DefaultCategories.INCOME),
+            Transaction("int1", null, "fint1", "chk", LocalDate.of(2026, 3, 1), 2_500L, "Interest Paid", "INTEREST PAYMENT", DefaultCategories.INCOME),
+        )
+        val adp2026 = com.pocketvault.app.data.importer.AdpPaystubSummary(
+            year = 2026,
+            payDateIso = "2026-03-01",
+            grossYtdCents = 1_100_000L,
+            taxesYtdCents = 280_000L,
+            benefitsYtdCents = 40_000L,
+            retirementYtdCents = 140_000L,
+            employerMatchYtdCents = 60_000L,
+            netPayYtdCents = 640_000L,
+        )
+        val summary2026 = FinanceAnalyticsEngine.computeTotalCompensation(txs, accounts, DefaultCategories.all, 2026)
+
+        val primaryKey = FinanceAnalyticsEngine.identifyPrimaryEmployerSourceKey(
+            groups = listOf(
+                Triple("lighthouse", "Lighthouse", txs.take(2)),
+                Triple("interestpaid", "Interest Paid", txs.drop(2)),
+            ),
+            taxFormsByYear = emptyMap(),
+        )
+        assertEquals("lighthouse", primaryKey)
+
+        val primaryTotal = FinanceAnalyticsEngine.resolveIncomeSourceYearTotal(
+            year = 2026,
+            directDepositCents = 640_000L,
+            isPrimaryEmployer = true,
+            isFinishPros = false,
+            yearSummary = summary2026,
+            adpPaystubsByYear = mapOf(2026 to adp2026),
+            taxFormsByYear = emptyMap(),
+        )
+        assertTrue(primaryTotal.isGrossAdjusted)
+        assertEquals(1_100_000L, primaryTotal.displayTotalCents)
+        assertEquals(280_000L, primaryTotal.taxesCents)
+        assertEquals(140_000L, primaryTotal.retirement401kCents)
+        assertEquals("ADP Paystub", primaryTotal.sourceNote)
+
+        val interestTotal = FinanceAnalyticsEngine.resolveIncomeSourceYearTotal(
+            year = 2026,
+            directDepositCents = 2_500L,
+            isPrimaryEmployer = false,
+            isFinishPros = false,
+            yearSummary = summary2026,
+            adpPaystubsByYear = mapOf(2026 to adp2026),
+            taxFormsByYear = emptyMap(),
+        )
+        assertFalse(interestTotal.isGrossAdjusted)
+        assertEquals(2_500L, interestTotal.displayTotalCents)
+    }
 }
