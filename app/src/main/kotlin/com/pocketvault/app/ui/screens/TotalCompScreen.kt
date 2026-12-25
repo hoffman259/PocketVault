@@ -89,6 +89,8 @@ fun TotalCompContent(
     var selectedYear by remember { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
     var showAllCashItems by remember { mutableStateOf(false) }
     var showAllFinishProsItems by remember { mutableStateOf(false) }
+    var showTransactionsAndForms by remember { mutableStateOf(false) }
+    var showManageDialog by remember { mutableStateOf(false) }
     var showEditAdpDialog by remember { mutableStateOf(false) }
     var showEditFinishProsDialog by remember { mutableStateOf(false) }
     var editingTaxForm by remember { mutableStateOf<TaxFormSummary?>(null) }
@@ -212,7 +214,7 @@ fun TotalCompContent(
                         Spacer(Modifier.width(4.dp))
                         Text("W-2 / 1099")
                     }
-                    TextButton(onClick = { showEditAdpDialog = true }) {
+                    TextButton(onClick = { showManageDialog = true }) {
                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(2.dp))
                         Text("Edit")
@@ -221,421 +223,382 @@ fun TotalCompContent(
             }
         }
 
-        // Hero Total Compensation Card
+        // Enlarged Hero Green Tile: Stacked Combined + Lighthouse + Finish Pros
         item {
+            val onContainer = MaterialTheme.colorScheme.onPrimaryContainer
+            val mutedOnContainer = onContainer.copy(alpha = 0.78f)
+            val dividerColor = onContainer.copy(alpha = 0.18f)
+            val lighthouseSourceLabel = when {
+                hasPrimaryTaxForms -> "W-2"
+                projectedAdp != null && projectedAdp.grossCents > 0L && projectedAdp.isEstimatedFromPriorYear ->
+                    "Est. from ${projectedAdp.estimatedSourceLabel ?: "prior year"}"
+                projectedAdp != null && projectedAdp.grossCents > 0L -> "ADP Paystub"
+                else -> "Payroll"
+            }
+            val finishProsDisplayComp = if (finishProsAnnualCompCents > 0L) finishProsAnnualCompCents else summary.finishProsTrackedCents
+            val finishProsSourceLabel = when {
+                hasFinishProsTaxForms -> "W-2"
+                finishProsDisplayComp > 0L -> "Est. 16.76% tax"
+                else -> "Not set"
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text(
-                        text = when {
-                            hasPrimaryTaxForms -> "Primary Total Compensation ($yearLabel • W-2 / 1099)"
-                            projectedAdp != null && projectedAdp.grossCents > 0L && projectedAdp.isEstimatedFromPriorYear ->
-                                "Primary Total Compensation ($yearLabel • Est. Gross + Match)"
-                            projectedAdp != null && projectedAdp.grossCents > 0L ->
-                                "Primary Total Compensation ($yearLabel • Gross + Match)"
-                            else -> "Primary Total Compensation ($yearLabel)"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                    )
-                    Text(
-                        text = MoneyFormat.format(effectiveTotalCompCents, wholeDollars = true),
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    if (finishProsAnnualCompCents > 0L || summary.finishProsTrackedCents > 0L) {
+                    // --- 1. COMBINED HOUSEHOLD BLOCK ---
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Combined Household ($yearLabel incl. Finish Pros): ${MoneyFormat.format(householdTotalCompCents, wholeDollars = true)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            text = "Combined Household Total Compensation ($yearLabel)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = mutedOnContainer,
                         )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column {
-                            Text(
-                                text = when {
-                                    hasPrimaryTaxForms -> "W-2 / 1099 Gross"
-                                    projectedAdp != null && projectedAdp.grossCents > 0L && projectedAdp.isEstimatedFromPriorYear -> "Est. Gross Pay"
-                                    projectedAdp != null && projectedAdp.grossCents > 0L -> "Gross Pay"
-                                    else -> "Cash / Payroll"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                            )
-                            Text(
-                                text = MoneyFormat.format(effectiveGrossOrCashCents, wholeDollars = true),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "401(k) Contrib",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                            )
-                            Text(
-                                text = MoneyFormat.format(effective401kCents, wholeDollars = true),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "Employer Match",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                            )
-                            Text(
-                                text = MoneyFormat.format(effectiveMatchCents, wholeDollars = true),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "Total 401(k) Added (You + Match): ${MoneyFormat.format(combined401kCents)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    if (effective401kCents > 0L) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "Employee 401(k) Limit Progress",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = "${MoneyFormat.format(effective401kCents, true)} / ${MoneyFormat.format(irs401kLimitCents, true)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { irsProgress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Imported W-2 / 1099 Tax Forms Card for the selected year
-        if (yearTaxForms.isNotEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
                         Text(
-                            text = "Imported W-2 / 1099 Totals ($selectedYear)",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = MoneyFormat.format(householdTotalCompCents, wholeDollars = true),
+                            style = MaterialTheme.typography.headlineLarge,
                             fontWeight = FontWeight.Bold,
+                            color = onContainer,
                         )
-                        AdpCategoryRow("Gross Wages / 1099 Income", taxFormsGrossCents, accentColor = null)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Total Taxes Withheld", taxFormsTaxesCents, accentColor = CoralAlert)
-                        if (taxFormsBenefitsCents > 0L) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                            AdpCategoryRow("HSA / Benefits (Box 12 W)", taxFormsBenefitsCents, accentColor = BenefitsBlue)
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HeroMetricCol(
+                                label = "Net After Taxes*",
+                                value = MoneyFormat.format(resolution.combinedNetAfterTaxesCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.Start,
+                            )
+                            HeroMetricCol(
+                                label = "Taxes",
+                                value = MoneyFormat.format(resolution.combinedTaxesCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.CenterHorizontally,
+                            )
+                            HeroMetricCol(
+                                label = "Benefits",
+                                value = MoneyFormat.format(resolution.combinedBenefitsCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.End,
+                            )
                         }
-                        if (taxForms401kCents > 0L) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                            AdpCategoryRow("401(k) Deferrals (Box 12 D/AA)", taxForms401kCents, accentColor = RetirementPurple)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HeroMetricCol(
+                                label = "401(k) Contrib",
+                                value = MoneyFormat.format(effective401kCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.Start,
+                            )
+                            HeroMetricCol(
+                                label = "Employer Match",
+                                value = MoneyFormat.format(effectiveMatchCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.CenterHorizontally,
+                            )
+                            HeroMetricCol(
+                                label = "Total 401(k) Added",
+                                value = MoneyFormat.format(combined401kCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.End,
+                            )
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        val resolvedFpIds = resolution.finishProsTaxForms.map { it.id }.toSet()
-                        yearTaxForms.forEach { form ->
-                            val isFpForm = form.id in resolvedFpIds
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "*Net income = Gross − Taxes − Benefits (401(k) contributions kept inside)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = mutedOnContainer,
+                        )
+                        if (effective401kCents > 0L) {
+                            Spacer(Modifier.height(2.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
                                     Text(
-                                        text = "${form.formType} • ${form.payerName.ifBlank { form.fileName }}${if (isFpForm) " (Finish Pros)" else ""}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = "Gross: ${MoneyFormat.format(form.grossWagesCents, true)} • Taxes: ${MoneyFormat.format(form.totalTaxesCents, true)}",
+                                        text = "Employee 401(k) Limit Progress",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = mutedOnContainer,
+                                    )
+                                    Text(
+                                        text = "${MoneyFormat.format(effective401kCents, true)} / ${MoneyFormat.format(irs401kLimitCents, true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = onContainer,
                                     )
                                 }
-                                IconButton(
-                                    onClick = { editingTaxForm = form },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.Edit,
-                                        contentDescription = "Edit ${form.formType}",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onDeleteTaxForm(form.id, "${form.formType} (${form.taxYear})") },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "Delete ${form.formType}",
-                                        tint = CoralAlert,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
+                                LinearProgressIndicator(
+                                    progress = { irsProgress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // ADP Paystub Breakdown Card (Gross, Taxes, Benefits, Retirement, ADP RS Employer Match)
-        if (projectedAdp != null && projectedAdp.grossCents > 0L) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    HorizontalDivider(color = dividerColor)
+
+                    // --- 2. LIGHTHOUSE BLOCK ---
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (projectedAdp.isEstimatedFromPriorYear) {
-                                    "Estimated Pay Breakdown ($yearLabel)"
-                                } else {
-                                    "ADP Pay Statement ($yearLabel)"
-                                },
+                                text = "Lighthouse",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = onContainer,
+                            )
+                            Text(
+                                text = lighthouseSourceLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mutedOnContainer,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HeroMetricCol(
+                                label = "Total Comp",
+                                value = MoneyFormat.format(effectiveTotalCompCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.Start,
+                            )
+                            HeroMetricCol(
+                                label = "Taxes",
+                                value = MoneyFormat.format(resolution.primaryTaxesCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.CenterHorizontally,
+                            )
+                            HeroMetricCol(
+                                label = "Net After Taxes",
+                                value = MoneyFormat.format(resolution.primaryNetAfterTaxesCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.End,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HeroMetricCol(
+                                label = "401(k) Contrib",
+                                value = MoneyFormat.format(effective401kCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.Start,
+                            )
+                            HeroMetricCol(
+                                label = "Employer Match",
+                                value = MoneyFormat.format(effectiveMatchCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.CenterHorizontally,
+                            )
+                            HeroMetricCol(
+                                label = "Benefits",
+                                value = MoneyFormat.format(resolution.primaryBenefitsCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.End,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = dividerColor)
+
+                    // --- 3. FINISH PROS BLOCK ---
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Finish Pros",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = onContainer,
+                            )
+                            Text(
+                                text = finishProsSourceLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = mutedOnContainer,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HeroMetricCol(
+                                label = "Total Comp",
+                                value = MoneyFormat.format(finishProsDisplayComp, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.Start,
+                            )
+                            HeroMetricCol(
+                                label = if (hasFinishProsTaxForms) "Taxes" else "Est. Taxes (16.76%)",
+                                value = MoneyFormat.format(resolution.finishProsTaxesWithheldCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.CenterHorizontally,
+                            )
+                            HeroMetricCol(
+                                label = "Net After Taxes",
+                                value = MoneyFormat.format(resolution.finishProsNetAfterTaxesCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.End,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            HeroMetricCol(
+                                label = "401(k) Contrib",
+                                value = "$0",
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.Start,
+                            )
+                            HeroMetricCol(
+                                label = "Tracked Deposits",
+                                value = MoneyFormat.format(summary.finishProsTrackedCents, wholeDollars = true),
+                                labelColor = mutedOnContainer,
+                                valueColor = onContainer,
+                                alignment = Alignment.End,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsed "Show Transactions & Forms" toggle at the bottom
+        item {
+            OutlinedButton(
+                onClick = { showTransactionsAndForms = !showTransactionsAndForms },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (showTransactionsAndForms) {
+                        "Hide Transactions & Forms"
+                    } else {
+                        "Show Transactions & Forms"
+                    },
+                )
+            }
+        }
+
+        if (showTransactionsAndForms) {
+            // Imported W-2 / 1099 forms list (when expanded)
+            if (yearTaxForms.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "Imported W-2 / 1099 Forms ($selectedYear)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
-                            Text(
-                                text = if (projectedAdp.isEstimatedFromPriorYear) {
-                                    "From ${projectedAdp.estimatedSourceLabel ?: "prior year"}"
-                                } else {
-                                    "Stub: ${adpStub?.payDateIso.orEmpty()}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        AdpCategoryRow("Gross", projectedAdp.grossCents, accentColor = null)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Taxes", projectedAdp.taxesCents, accentColor = CoralAlert)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Benefits", projectedAdp.benefitsCents, accentColor = BenefitsBlue)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("Retirement", projectedAdp.retirementCents, accentColor = RetirementPurple)
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        AdpCategoryRow("ADP RS Employer Match", effectiveMatchCents, accentColor = PositiveGreen)
-                        if (projectedAdp.isEstimatedFromPriorYear) {
-                            Text(
-                                text = "Estimated from ${projectedAdp.estimatedSourceLabel ?: "prior year"} ratios applied to $yearLabel direct deposits. Upload an ADP paystub PDF above for exact YTD.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else if (projectedAdp.postStubDepositCount > 0) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Includes +${MoneyFormat.format(projectedAdp.postStubEstimatedGrossCents, true)} est. gross from ${projectedAdp.postStubDepositCount} post-stub payroll deposit(s).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = { projectPostStubDeposits = false },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            val resolvedFpIds = resolution.finishProsTaxForms.map { it.id }.toSet()
+                            yearTaxForms.forEach { form ->
+                                val isFpForm = form.id in resolvedFpIds
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("Exact Stub Only", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        } else if (!projectPostStubDeposits) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Showing exact paystub YTD only (post-stub projection paused).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = { projectPostStubDeposits = true },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                ) {
-                                    Text("Re-enable", style = MaterialTheme.typography.labelSmall)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${form.formType} • ${form.payerName.ifBlank { form.fileName }}${if (isFpForm) " (Finish Pros)" else " (Lighthouse)"}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Gross: ${MoneyFormat.format(form.grossWagesCents, true)} • Taxes: ${MoneyFormat.format(form.totalTaxesCents, true)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { editingTaxForm = form },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "Edit ${form.formType}",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteTaxForm(form.id, "${form.formType} (${form.taxYear})") },
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete ${form.formType}",
+                                            tint = CoralAlert,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Finish Pros (Separate Earner) Compensation Section
-        if (finishProsAnnualCompCents > 0L || summary.finishProsItems.isNotEmpty()) {
-            item {
-                val trackedCents = summary.finishProsTrackedCents
-                val fpTaxesCents = resolution.finishProsTaxesWithheldCents
-                val estNetAfterTaxCents = (finishProsAnnualCompCents - fpTaxesCents).coerceAtLeast(0L)
-                val unlistedRemainderCents = (estNetAfterTaxCents - trackedCents).coerceAtLeast(0L)
-                val trackedProgress = if (finishProsAnnualCompCents > 0L) {
-                    (trackedCents.toFloat() / finishProsAnnualCompCents.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (hasFinishProsTaxForms) {
-                                        "Finish Pros Compensation ($yearLabel • W-2)"
-                                    } else {
-                                        "Finish Pros Compensation ($yearLabel)"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                                Text(
-                                    text = if (hasFinishProsTaxForms) {
-                                        "From imported W-2 • Taxes withheld: ${MoneyFormat.format(fpTaxesCents, wholeDollars = true)}"
-                                    } else {
-                                        "Tracked separately • Assumed 16.76% tax withholding (no benefits or 401k)"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                )
-                            }
-                            if (!hasFinishProsTaxForms) {
-                                TextButton(
-                                    onClick = { showEditFinishProsDialog = true },
-                                ) {
-                                    Text("Edit")
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column {
-                                Text(
-                                    text = "Annual Total Comp",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = if (finishProsAnnualCompCents > 0L) {
-                                        MoneyFormat.format(finishProsAnnualCompCents, wholeDollars = true)
-                                    } else {
-                                        "Not set"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "Tracked Deposits",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = MoneyFormat.format(trackedCents, wholeDollars = true),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = PositiveGreen,
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = if (hasFinishProsTaxForms) "Taxes Withheld" else "Est. Taxes (16.76%)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                )
-                                Text(
-                                    text = MoneyFormat.format(fpTaxesCents, wholeDollars = true),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = CoralAlert,
-                                )
-                            }
-                        }
-                        if (finishProsAnnualCompCents > 0L) {
-                            LinearProgressIndicator(
-                                progress = { trackedProgress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = if (hasFinishProsTaxForms) {
-                                    "${summary.finishProsItems.size} deposit(s) tracked • Take-home after W-2 taxes: ${MoneyFormat.format(estNetAfterTaxCents, true)} (${MoneyFormat.format(unlistedRemainderCents, true)} unlisted/remaining)."
-                                } else {
-                                    "${summary.finishProsItems.size} deposit(s) tracked • Est. take-home: ${MoneyFormat.format(estNetAfterTaxCents, true)} (${MoneyFormat.format(unlistedRemainderCents, true)} unlisted/remaining)."
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                            )
-                        }
-                    }
-                }
-            }
-
+            // Finish Pros Deposits List
             if (summary.finishProsItems.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Finish Pros Deposits (${summary.finishProsItems.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = MoneyFormat.format(summary.finishProsTrackedCents),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PositiveGreen,
+                        )
+                    }
+                }
                 val displayedFp = if (showAllFinishProsItems) summary.finishProsItems else summary.finishProsItems.take(5)
                 items(displayedFp, key = { "fp_${it.id}" }) { tx ->
                     CompEntryCard(
@@ -659,77 +622,16 @@ fun TotalCompContent(
                     }
                 }
             }
-        }
 
-        // 401(k) Employee Contributions List
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "401(k) Contributions (${summary.employee401kItems.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                if (state.isSimpleFinConnected) {
-                    TextButton(
-                        onClick = { onSearch401kHistory(selectedYear) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text("Search History", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                Text(
-                    text = MoneyFormat.format(effective401kCents),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = PositiveGreen,
-                )
-            }
-        }
-        if (summary.employee401kItems.isEmpty()) {
+            // 401(k) Employee Contributions List
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Text(
-                        text = if (adpStub != null && adpStub.retirementYtdCents > 0L) {
-                            "YTD total loaded from ADP paystub (${MoneyFormat.format(adpStub.retirementYtdCents)}). Import ADP 401(k) account transactions to see individual contribution dates."
-                        } else {
-                            "No individual 401(k) contributions found for $yearLabel. Import your ADP paystub PDF above or import ADP 401(k) transactions."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp),
-                    )
-                }
-            }
-        } else {
-            items(summary.employee401kItems, key = { "emp401k_${it.id}" }) { tx ->
-                CompEntryCard(
-                    tx = tx,
-                    accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
-                    dateFmt = dateFmt,
-                )
-            }
-        }
-
-        // Employer Match Contributions List
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Employer Match (${summary.employerMatchItems.size})",
+                        text = "401(k) Contributions (${summary.employee401kItems.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f),
@@ -743,109 +645,275 @@ fun TotalCompContent(
                         }
                     }
                     Text(
-                        text = MoneyFormat.format(effectiveMatchCents),
+                        text = MoneyFormat.format(effective401kCents),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = PositiveGreen,
                     )
                 }
-                if (matchEstimate.isProjectedFromPartialHistory && !matchEstimate.note.isNullOrBlank()) {
-                    Text(
-                        text = matchEstimate.note,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
-        }
-        if (summary.employerMatchItems.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Text(
-                        text = if (adpStub != null && adpStub.employerMatchYtdCents > 0L) {
-                            "YTD Employer Match loaded from ADP paystub (${MoneyFormat.format(adpStub.employerMatchYtdCents)})."
-                        } else {
-                            "No employer match contributions found for $yearLabel."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp),
-                    )
-                }
-            }
-        } else {
-            items(summary.employerMatchItems, key = { "match_${it.id}" }) { tx ->
-                CompEntryCard(
-                    tx = tx,
-                    accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
-                    dateFmt = dateFmt,
-                )
-            }
-        }
-
-        // Cash / Payroll Income List
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Payroll & Cash Income (${summary.cashIncomeItems.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = MoneyFormat.format(summary.cashIncomeCents),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = PositiveGreen,
-                )
-            }
-        }
-        if (summary.cashIncomeItems.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Text(
-                        text = "No cash/payroll income recorded for $yearLabel.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp),
-                    )
-                }
-            }
-        } else {
-            val displayedCash = if (showAllCashItems) summary.cashIncomeItems else summary.cashIncomeItems.take(8)
-            items(displayedCash, key = { "cash_${it.id}" }) { tx ->
-                CompEntryCard(
-                    tx = tx,
-                    accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
-                    dateFmt = dateFmt,
-                    onClick = { transferCandidate = tx },
-                )
-            }
-            if (summary.cashIncomeItems.size > 8) {
+            if (summary.employee401kItems.isEmpty()) {
                 item {
-                    TextButton(onClick = { showAllCashItems = !showAllCashItems }) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
                         Text(
-                            if (showAllCashItems) {
-                                "Show fewer payroll entries"
+                            text = if (adpStub != null && adpStub.retirementYtdCents > 0L) {
+                                "YTD total loaded from ADP paystub (${MoneyFormat.format(adpStub.retirementYtdCents)}). Import ADP 401(k) account transactions to see individual contribution dates."
                             } else {
-                                "Show all ${summary.cashIncomeItems.size} payroll entries"
+                                "No individual 401(k) contributions found for $yearLabel."
                             },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+            } else {
+                items(summary.employee401kItems, key = { "emp401k_${it.id}" }) { tx ->
+                    CompEntryCard(
+                        tx = tx,
+                        accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
+                        dateFmt = dateFmt,
+                    )
+                }
+            }
+
+            // Employer Match Contributions List
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Employer Match (${summary.employerMatchItems.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.isSimpleFinConnected) {
+                            TextButton(
+                                onClick = { onSearch401kHistory(selectedYear) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Search History", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        Text(
+                            text = MoneyFormat.format(effectiveMatchCents),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = PositiveGreen,
+                        )
+                    }
+                    if (matchEstimate.isProjectedFromPartialHistory && !matchEstimate.note.isNullOrBlank()) {
+                        Text(
+                            text = matchEstimate.note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
+            if (summary.employerMatchItems.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Text(
+                            text = if (adpStub != null && adpStub.employerMatchYtdCents > 0L) {
+                                "YTD Employer Match loaded from ADP paystub (${MoneyFormat.format(adpStub.employerMatchYtdCents)})."
+                            } else {
+                                "No employer match contributions found for $yearLabel."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+            } else {
+                items(summary.employerMatchItems, key = { "match_${it.id}" }) { tx ->
+                    CompEntryCard(
+                        tx = tx,
+                        accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
+                        dateFmt = dateFmt,
+                    )
+                }
+            }
+
+            // Cash / Payroll Income List
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Payroll & Cash Income (${summary.cashIncomeItems.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = MoneyFormat.format(summary.cashIncomeCents),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = PositiveGreen,
+                    )
+                }
+            }
+            if (summary.cashIncomeItems.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Text(
+                            text = "No cash/payroll income recorded for $yearLabel.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+            } else {
+                val displayedCash = if (showAllCashItems) summary.cashIncomeItems else summary.cashIncomeItems.take(8)
+                items(displayedCash, key = { "cash_${it.id}" }) { tx ->
+                    CompEntryCard(
+                        tx = tx,
+                        accountLabel = acctMap[tx.accountId]?.shortAccountLabel,
+                        dateFmt = dateFmt,
+                        onClick = { transferCandidate = tx },
+                    )
+                }
+                if (summary.cashIncomeItems.size > 8) {
+                    item {
+                        TextButton(onClick = { showAllCashItems = !showAllCashItems }) {
+                            Text(
+                                if (showAllCashItems) {
+                                    "Show fewer payroll entries"
+                                } else {
+                                    "Show all ${summary.cashIncomeItems.size} payroll entries"
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showManageDialog) {
+        val resolvedFpIds = resolution.finishProsTaxForms.map { it.id }.toSet()
+        AlertDialog(
+            onDismissRequest = { showManageDialog = false },
+            title = { Text("Manage Compensation ($yearLabel)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            showManageDialog = false
+                            showEditAdpDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (adpStub != null) "Edit ADP Paystub Totals" else "Enter ADP Paystub Manually")
+                    }
+                    if (adpStub != null) {
+                        TextButton(
+                            onClick = { projectPostStubDeposits = !projectPostStubDeposits },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (projectPostStubDeposits) {
+                                    "Post-stub projection: ON (tap for Exact Stub Only)"
+                                } else {
+                                    "Post-stub projection: OFF (tap to Re-enable)"
+                                },
+                            )
+                        }
+                    }
+                    if (!hasFinishProsTaxForms) {
+                        OutlinedButton(
+                            onClick = {
+                                showManageDialog = false
+                                showEditFinishProsDialog = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Edit Finish Pros Annual Comp")
+                        }
+                    }
+                    if (yearTaxForms.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            text = "Imported W-2 / 1099 Forms",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        yearTaxForms.forEach { form ->
+                            val isFpForm = form.id in resolvedFpIds
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${form.formType} • ${form.payerName.ifBlank { form.fileName }}${if (isFpForm) " (Finish Pros)" else " (Lighthouse)"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Gross: ${MoneyFormat.format(form.grossWagesCents, true)} • Taxes: ${MoneyFormat.format(form.totalTaxesCents, true)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        showManageDialog = false
+                                        editingTaxForm = form
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Edit ${form.formType}",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onDeleteTaxForm(form.id, "${form.formType} (${form.taxYear})")
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete ${form.formType}",
+                                        tint = CoralAlert,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showManageDialog = false }) { Text("Done") }
+            },
+        )
     }
 
     val txToTransfer = transferCandidate
@@ -1111,6 +1179,29 @@ fun TotalCompContent(
             dismissButton = {
                 TextButton(onClick = { showEditAdpDialog = false }) { Text("Cancel") }
             },
+        )
+    }
+}
+
+@Composable
+private fun HeroMetricCol(
+    label: String,
+    value: String,
+    labelColor: Color,
+    valueColor: Color,
+    alignment: Alignment.Horizontal,
+) {
+    Column(horizontalAlignment = alignment) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = labelColor,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
         )
     }
 }

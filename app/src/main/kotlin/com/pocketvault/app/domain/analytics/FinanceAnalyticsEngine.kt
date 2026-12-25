@@ -167,11 +167,18 @@ data class AnnualCompensationResolution(
     val hasFinishProsTaxForms: Boolean,
     val primaryGrossOrCashCents: Long,
     val primaryTotalCompCents: Long,
+    val primaryTaxesCents: Long = 0L,
+    val primaryBenefitsCents: Long = 0L,
+    val primaryNetAfterTaxesCents: Long = 0L,
     val effective401kCents: Long,
     val matchEstimate: EmployerMatchEstimate,
     val finishProsAnnualCompCents: Long,
     val finishProsTaxesWithheldCents: Long,
+    val finishProsNetAfterTaxesCents: Long = 0L,
     val householdTotalCompCents: Long,
+    val combinedTaxesCents: Long = 0L,
+    val combinedBenefitsCents: Long = 0L,
+    val combinedNetAfterTaxesCents: Long = 0L,
 )
 
 enum class BudgetStatus {
@@ -1849,6 +1856,20 @@ object FinanceAnalyticsEngine {
             else -> summary.cashIncomeCents + effective401kCents + effectiveMatchCents
         }
 
+        val primaryTaxesCents = when {
+            hasPrimaryTax -> primaryTaxForms.sumOf { it.totalTaxesCents }
+            projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.taxesCents
+            else -> 0L
+        }
+        val primaryBenefitsCents = when {
+            hasPrimaryTax -> primaryTaxForms.sumOf { it.benefitsHsaCents }
+            projectedAdp != null && projectedAdp.grossCents > 0L -> projectedAdp.benefitsCents
+            else -> 0L
+        }
+        // Net income after taxes & benefits (keeps employee 401(k) contributions inside Net Income)
+        val primaryNetAfterTaxesCents = (primaryGrossOrCashCents - primaryTaxesCents - primaryBenefitsCents)
+            .coerceAtLeast(0L)
+
         val finishProsAnnualCompCents = when {
             hasFinishProsTax -> finishProsTaxGross
             finishProsManualOverrideCents > 0L -> finishProsManualOverrideCents
@@ -1865,6 +1886,8 @@ object FinanceAnalyticsEngine {
             finishProsAnnualCompCents > 0L -> finishProsAnnualCompCents
             else -> summary.finishProsTrackedCents
         }
+        val finishProsNetAfterTaxesCents = (finishProsForHousehold - effectiveFinishProsTaxesCents)
+            .coerceAtLeast(0L)
 
         return AnnualCompensationResolution(
             primaryTaxForms = primaryTaxForms,
@@ -1873,11 +1896,18 @@ object FinanceAnalyticsEngine {
             hasFinishProsTaxForms = hasFinishProsTax,
             primaryGrossOrCashCents = primaryGrossOrCashCents,
             primaryTotalCompCents = primaryTotalCompCents,
+            primaryTaxesCents = primaryTaxesCents,
+            primaryBenefitsCents = primaryBenefitsCents,
+            primaryNetAfterTaxesCents = primaryNetAfterTaxesCents,
             effective401kCents = effective401kCents,
             matchEstimate = matchEstimate,
             finishProsAnnualCompCents = finishProsAnnualCompCents,
             finishProsTaxesWithheldCents = effectiveFinishProsTaxesCents,
+            finishProsNetAfterTaxesCents = finishProsNetAfterTaxesCents,
             householdTotalCompCents = primaryTotalCompCents + finishProsForHousehold,
+            combinedTaxesCents = primaryTaxesCents + effectiveFinishProsTaxesCents,
+            combinedBenefitsCents = primaryBenefitsCents,
+            combinedNetAfterTaxesCents = primaryNetAfterTaxesCents + finishProsNetAfterTaxesCents,
         )
     }
 

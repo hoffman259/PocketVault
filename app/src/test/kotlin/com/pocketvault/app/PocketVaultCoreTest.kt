@@ -1291,5 +1291,14 @@ class PocketVaultCoreTest {
         assertEquals(900_000L, resolved.finishProsTaxesWithheldCents)
         // Combined must be $130k + $52k = $182k (NEVER $182k + Finish Pros deposits/override)
         assertEquals(18_200_000L, resolved.householdTotalCompCents)
+        // Net income after taxes & benefits keeps 401(k) inside:
+        // Lighthouse: $130k - $20k taxes - $0 benefits = $110k (includes $18k 401k)
+        // Finish Pros: $52k - $9k taxes = $43k
+        // Combined: $153k net after taxes, $29k combined taxes
+        assertEquals(2_000_000L, resolved.primaryTaxesCents)
+        assertEquals(11_000_000L, resolved.primaryNetAfterTaxesCents)
+        assertEquals(4_300_000L, resolved.finishProsNetAfterTaxesCents)
+        assertEquals(2_900_000L, resolved.combinedTaxesCents)
+        assertEquals(15_300_000L, resolved.combinedNetAfterTaxesCents)
     }
 }
