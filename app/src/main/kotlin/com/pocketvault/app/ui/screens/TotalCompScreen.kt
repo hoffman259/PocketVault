@@ -557,16 +557,12 @@ fun TotalCompContent(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                                 )
                             }
-                            TextButton(
-                                onClick = {
-                                    if (resolution.finishProsTaxForms.size == 1) {
-                                        editingTaxForm = resolution.finishProsTaxForms.first()
-                                    } else {
-                                        showEditFinishProsDialog = true
-                                    }
-                                },
-                            ) {
-                                Text("Edit")
+                            if (!hasFinishProsTaxForms) {
+                                TextButton(
+                                    onClick = { showEditFinishProsDialog = true },
+                                ) {
+                                    Text("Edit")
+                                }
                             }
                         }
                         Row(
@@ -623,7 +619,11 @@ fun TotalCompContent(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = "${summary.finishProsItems.size} deposit(s) tracked • Est. take-home: ${MoneyFormat.format(estNetAfterTaxCents, true)} (${MoneyFormat.format(unlistedRemainderCents, true)} unlisted/remaining).",
+                                text = if (hasFinishProsTaxForms) {
+                                    "${summary.finishProsItems.size} deposit(s) tracked • Take-home after W-2 taxes: ${MoneyFormat.format(estNetAfterTaxCents, true)} (${MoneyFormat.format(unlistedRemainderCents, true)} unlisted/remaining)."
+                                } else {
+                                    "${summary.finishProsItems.size} deposit(s) tracked • Est. take-home: ${MoneyFormat.format(estNetAfterTaxCents, true)} (${MoneyFormat.format(unlistedRemainderCents, true)} unlisted/remaining)."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                             )
@@ -884,7 +884,7 @@ fun TotalCompContent(
         )
     }
 
-    if (showEditFinishProsDialog) {
+    if (showEditFinishProsDialog && !hasFinishProsTaxForms) {
         var amountStr by remember(finishProsManualOverrideCents, selectedYear) {
             mutableStateOf(
                 if (finishProsManualOverrideCents > 0L) "%.0f".format(finishProsManualOverrideCents / 100.0) else "55000",
