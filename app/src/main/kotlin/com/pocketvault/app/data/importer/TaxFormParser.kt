@@ -26,6 +26,8 @@ data class TaxFormSummary(
     val stateTaxWithheldCents: Long = 0L,
     val retirement401kCents: Long = 0L,
     val benefitsHsaCents: Long = 0L,
+    /** Optional explicit earner override: true = Finish Pros, false = Primary, null = auto-detect */
+    val isFinishPros: Boolean? = null,
 ) {
     val totalTaxesCents: Long
         get() = federalTaxWithheldCents + socialSecurityTaxCents + medicareTaxCents + stateTaxWithheldCents

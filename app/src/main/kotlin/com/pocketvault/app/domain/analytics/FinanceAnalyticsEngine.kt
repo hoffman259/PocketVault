@@ -1594,8 +1594,12 @@ object FinanceAnalyticsEngine {
         adpPaystubsByYear: Map<Int, com.pocketvault.app.data.importer.AdpPaystubSummary>,
         taxFormsByYear: Map<Int, List<com.pocketvault.app.data.importer.TaxFormSummary>>,
     ): IncomeSourceYearTotal {
+        val (primaryTaxFormsAll, fpFormsAll) = partitionTaxFormsByEarner(
+            yearTaxForms = taxFormsByYear[year].orEmpty(),
+            hasFinishProsActivity = yearSummary.finishProsTrackedCents > 0L || isFinishPros,
+        )
         if (isFinishPros) {
-            val fpForms = taxFormsByYear[year].orEmpty().filter { isFinishProsTaxForm(it) }
+            val fpForms = fpFormsAll
             val fpGross = fpForms.sumOf { it.grossWagesCents }
             val fpTaxes = fpForms.sumOf { it.totalTaxesCents }
             if (fpGross > 0L) {
@@ -1636,7 +1640,7 @@ object FinanceAnalyticsEngine {
             )
         }
 
-        val primaryTaxForms = taxFormsByYear[year].orEmpty().filterNot { isFinishProsTaxForm(it) }
+        val primaryTaxForms = primaryTaxFormsAll
         val primaryTaxGross = primaryTaxForms.sumOf { it.grossWagesCents }
         if (primaryTaxForms.isNotEmpty() && primaryTaxGross > 0L) {
             val display = maxOf(primaryTaxGross, directDepositCents)
@@ -1759,11 +1763,43 @@ object FinanceAnalyticsEngine {
     const val FINISH_PROS_ASSUMED_TAX_RATE = 0.1676
 
     fun isFinishProsTaxForm(form: com.pocketvault.app.data.importer.TaxFormSummary): Boolean {
+        if (form.isFinishPros != null) return form.isFinishPros
         val combined = "${form.payerName} ${form.fileName} ${form.id}".lowercase(java.util.Locale.US)
         val compact = combined.replace(Regex("[^a-z0-9]"), "")
         return combined.contains("finish pros") ||
             combined.contains("finishpro") ||
             compact.contains("finishpro")
+    }
+
+    /**
+     * Partitions a year's imported tax forms into (primaryForms, finishProsForms).
+     * Respects explicit `isFinishPros` flags and payer/filename matching first.
+     * If 2+ W-2s exist for a year, Finish Pros deposits/override exist, and none matched "Finish Pros"
+     * by legal payer name, automatically assigns the non-401(k)/non-benefits (or smaller) W-2
+     * to Finish Pros so both W-2s are never lumped into Primary AND double-counted with Finish Pros deposits.
+     */
+    fun partitionTaxFormsByEarner(
+        yearTaxForms: List<com.pocketvault.app.data.importer.TaxFormSummary>,
+        hasFinishProsActivity: Boolean = false,
+    ): Pair<List<com.pocketvault.app.data.importer.TaxFormSummary>, List<com.pocketvault.app.data.importer.TaxFormSummary>> {
+        val explicitOrNamedFp = yearTaxForms.filter { isFinishProsTaxForm(it) }
+        val remaining = yearTaxForms.filterNot { isFinishProsTaxForm(it) }
+        if (explicitOrNamedFp.isNotEmpty() || !hasFinishProsActivity) {
+            return remaining to explicitOrNamedFp
+        }
+        val autoDetectableW2s = remaining.filter {
+            it.isFinishPros == null && it.formType.equals("W-2", ignoreCase = true) && it.grossWagesCents > 0L
+        }
+        if (autoDetectableW2s.size < 2) {
+            return remaining to explicitOrNamedFp
+        }
+        // Finish Pros has no 401(k) and no benefits; prefer a W-2 with 0 401(k) & 0 benefits, else the smaller W-2
+        val inferredFp = autoDetectableW2s
+            .filter { it.retirement401kCents == 0L && it.benefitsHsaCents == 0L }
+            .minByOrNull { it.grossWagesCents }
+            ?: autoDetectableW2s.minByOrNull { it.grossWagesCents }
+            ?: return remaining to explicitOrNamedFp
+        return remaining.filterNot { it.id == inferredFp.id } to listOf(inferredFp)
     }
 
     /**
@@ -1777,8 +1813,8 @@ object FinanceAnalyticsEngine {
         yearTaxForms: List<com.pocketvault.app.data.importer.TaxFormSummary>,
         finishProsManualOverrideCents: Long = 0L,
     ): AnnualCompensationResolution {
-        val finishProsTaxForms = yearTaxForms.filter { isFinishProsTaxForm(it) }
-        val primaryTaxForms = yearTaxForms.filterNot { isFinishProsTaxForm(it) }
+        val hasFpActivity = summary.finishProsTrackedCents > 0L || finishProsManualOverrideCents > 0L
+        val (primaryTaxForms, finishProsTaxForms) = partitionTaxFormsByEarner(yearTaxForms, hasFpActivity)
 
         val primaryTaxGross = primaryTaxForms.sumOf { it.grossWagesCents }
         val primaryTax401k = primaryTaxForms.sumOf { it.retirement401kCents }

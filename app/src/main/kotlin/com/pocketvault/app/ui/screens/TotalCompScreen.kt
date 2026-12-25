@@ -370,8 +370,9 @@ fun TotalCompContent(
                             AdpCategoryRow("401(k) Deferrals (Box 12 D/AA)", taxForms401kCents, accentColor = RetirementPurple)
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        val resolvedFpIds = resolution.finishProsTaxForms.map { it.id }.toSet()
                         yearTaxForms.forEach { form ->
-                            val isFpForm = FinanceAnalyticsEngine.isFinishProsTaxForm(form)
+                            val isFpForm = form.id in resolvedFpIds
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -925,6 +926,10 @@ fun TotalCompContent(
         fun centsToField(c: Long): String = if (c > 0L) "%.2f".format(c / 100.0) else ""
         fun fieldToCents(s: String): Long = ((s.replace("$", "").replace(",", "").trim().toDoubleOrNull() ?: 0.0) * 100.0).toLong()
 
+        val resolvedFpIds = resolution.finishProsTaxForms.map { it.id }.toSet()
+        var isFinishProsEarner by remember(formToEdit.id) {
+            mutableStateOf(formToEdit.isFinishPros ?: (formToEdit.id in resolvedFpIds))
+        }
         var payerStr by remember(formToEdit.id) { mutableStateOf(formToEdit.payerName) }
         var grossStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.grossWagesCents)) }
         var fedTaxStr by remember(formToEdit.id) { mutableStateOf(centsToField(formToEdit.federalTaxWithheldCents)) }
@@ -937,6 +942,22 @@ fun TotalCompContent(
             title = { Text("Edit ${formToEdit.formType} (${formToEdit.taxYear})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = !isFinishProsEarner,
+                            onClick = { isFinishProsEarner = false },
+                            label = { Text("Primary") },
+                        )
+                        FilterChip(
+                            selected = isFinishProsEarner,
+                            onClick = { isFinishProsEarner = true },
+                            label = { Text("Finish Pros") },
+                        )
+                    }
                     OutlinedTextField(
                         value = payerStr,
                         onValueChange = { payerStr = it },
@@ -998,6 +1019,7 @@ fun TotalCompContent(
                                 stateTaxWithheldCents = fieldToCents(stateTaxStr),
                                 retirement401kCents = fieldToCents(emp401kStr),
                                 benefitsHsaCents = fieldToCents(hsaStr),
+                                isFinishPros = isFinishProsEarner,
                             ),
                         )
                         editingTaxForm = null

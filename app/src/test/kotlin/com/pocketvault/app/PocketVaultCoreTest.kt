@@ -1245,4 +1245,51 @@ class PocketVaultCoreTest {
         assertEquals(1_000_000L, fpSourceYear.displayTotalCents)
         assertEquals(167_600L, fpSourceYear.taxesCents)
     }
+
+    @Test
+    fun twoW2sWithoutFinishProsInPayerNameDoNotDoubleCountCombinedHouseholdComp() {
+        val accounts = listOf(
+            Account("chk", null, "Checking", "Bank", AccountType.CHECKING, 500_000L),
+        )
+        val txs = listOf(
+            Transaction("t1", null, "fp1", "chk", LocalDate.of(2025, 11, 15), 350_000L, "Primary Payroll", "PAYROLL", DefaultCategories.INCOME),
+            Transaction("t2", null, "fp2", "chk", LocalDate.of(2025, 11, 20), 180_000L, "Finish Pros", "FINISH PROS PAYROLL", DefaultCategories.INCOME),
+        )
+        val summary = FinanceAnalyticsEngine.computeTotalCompensation(txs, accounts, DefaultCategories.all, 2025)
+
+        // Neither W-2 has "Finish Pros" in payerName/fileName (e.g. legal entity name on W-2)
+        val primaryW2 = com.pocketvault.app.data.importer.TaxFormSummary(
+            id = "w2_2025_a",
+            formType = "W-2",
+            taxYear = 2025,
+            payerName = "Lighthouse Inc",
+            grossWagesCents = 13_000_000L, // $130,000
+            federalTaxWithheldCents = 2_000_000L,
+            retirement401kCents = 1_800_000L,
+        )
+        val secondW2 = com.pocketvault.app.data.importer.TaxFormSummary(
+            id = "w2_2025_b",
+            formType = "W-2",
+            taxYear = 2025,
+            payerName = "FP Holdings LLC", // doesn't literally contain "finish pros"
+            grossWagesCents = 5_200_000L, // $52,000, no 401k/benefits
+            federalTaxWithheldCents = 700_000L,
+            stateTaxWithheldCents = 200_000L,
+        )
+
+        val resolved = FinanceAnalyticsEngine.resolveAnnualCompensation(
+            summary = summary,
+            projectedAdp = null,
+            yearTaxForms = listOf(primaryW2, secondW2),
+            finishProsManualOverrideCents = 5_500_000L,
+        )
+
+        assertTrue(resolved.hasPrimaryTaxForms)
+        assertTrue(resolved.hasFinishProsTaxForms)
+        assertEquals(13_000_000L, resolved.primaryTotalCompCents)
+        assertEquals(5_200_000L, resolved.finishProsAnnualCompCents)
+        assertEquals(900_000L, resolved.finishProsTaxesWithheldCents)
+        // Combined must be $130k + $52k = $182k (NEVER $182k + Finish Pros deposits/override)
+        assertEquals(18_200_000L, resolved.householdTotalCompCents)
+    }
 }
