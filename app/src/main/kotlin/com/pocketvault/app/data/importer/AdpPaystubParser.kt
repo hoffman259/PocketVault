@@ -35,7 +35,8 @@ data class AdpPaystubSummary(
  */
 object AdpPaystubParser {
 
-    private val amountRegex = Regex("(?<!\\d)-?\\$?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?!\\d)")
+    // Match currency amounts (comma-formatted or uncommad), excluding percentages like 6.00%
+    private val amountRegex = Regex("(?<!\\d)-?\\$?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?!\\d|%)")
     private val explicitPayDateRegex = Regex(
         "(?:pay\\s*date|check\\s*date)\\s*:?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})",
         RegexOption.IGNORE_CASE,
@@ -95,35 +96,52 @@ object AdpPaystubParser {
 
         val detectedDate = extractPayDate(rawText) ?: fallbackDate
 
-        var grossYtd = 0L
+        var grossYtdMultiCol = 0L
+        var grossYtdSingleCol = 0L
         var explicitTaxesYtd = 0L
-        var summedTaxesYtd = 0L
+        var explicitTaxesSingleCol = 0L
         var explicitBenefitsYtd = 0L
-        var summedBenefitsYtd = 0L
+        var explicitBenefitsSingleCol = 0L
         var explicitRetirementYtd = 0L
-        var summedRetirementYtd = 0L
+        var explicitRetirementSingleCol = 0L
         var employerMatchYtd = 0L
         val seenMatchLabels = mutableSetOf<String>()
+        val taxByLabel = linkedMapOf<String, Long>()
+        val benefitByLabel = linkedMapOf<String, Long>()
+        val retirementByLabel = linkedMapOf<String, Long>()
         var netPayYtd = 0L
 
         val taxKeywords = listOf(
-            "federal income tax",
-            "fed income tax",
+            "income tax",
             "federal w/h",
             "fed w/h",
-            "supplemental",
+            "fed tax",
+            "state tax",
+            "state w/h",
+            "local tax",
+            "city tax",
+            "supplemental tax",
+            "supp tax",
             "social security tax",
-            "soc sec",
+            "soc sec tax",
             "oasdi",
             "medicare tax",
             "medicare surtax",
-            "medicare",
-            "state income tax",
-            "state w/h",
-            "local income tax",
-            "city income tax",
             "sui/sdi",
+            "sdi tax",
             "fica",
+        )
+        val nonDeductionWageKeywords = listOf(
+            "wage",
+            "taxable",
+            "eligible",
+            "limit",
+            "loan",
+            "basis",
+            "subject",
+            "subj",
+            "ytd gross",
+            "gross pay",
         )
         val benefitKeywords = listOf(
             "medical",
@@ -199,47 +217,82 @@ object AdpPaystubParser {
                 if (lower.isEmpty()) continue
                 // On ADP paystubs, each label's amounts end with YTD as the rightmost amount
                 val ytdAmt = kotlin.math.abs(amounts.last())
+                val hasMultiAmounts = amounts.size >= 2
+                val labelKey = lower.replace(amountRegex, "").replace(Regex("\\s+"), " ").trim()
+                val looksLikeWageOrLoanLine = nonDeductionWageKeywords.any { lower.contains(it) }
 
                 when {
                     matchKeywords.any { lower.contains(it) } || erWordRegex.containsMatchIn(lower) -> {
-                        val labelKey = lower.replace(amountRegex, "").replace(Regex("\\s+"), " ").trim()
                         if (seenMatchLabels.add(labelKey)) {
                             employerMatchYtd += ytdAmt
                         } else {
                             employerMatchYtd = maxOf(employerMatchYtd, ytdAmt)
                         }
                     }
-                    lower.startsWith("gross pay") || lower.startsWith("total gross") || lower.startsWith("gross earnings") || Regex("^gross\\b").containsMatchIn(lower) -> {
-                        grossYtd = maxOf(grossYtd, ytdAmt)
+                    lower.startsWith("gross pay") ||
+                        lower.startsWith("total gross") ||
+                        lower.startsWith("gross earnings") ||
+                        lower.startsWith("total earnings") ||
+                        lower.startsWith("ytd gross") ||
+                        Regex("^gross\\b").containsMatchIn(lower) -> {
+                        if (hasMultiAmounts) {
+                            grossYtdMultiCol = maxOf(grossYtdMultiCol, ytdAmt)
+                        } else {
+                            grossYtdSingleCol = maxOf(grossYtdSingleCol, ytdAmt)
+                        }
                     }
                     lower.startsWith("net pay") || lower.startsWith("total net") -> {
-                        netPayYtd = maxOf(netPayYtd, ytdAmt)
+                        if (hasMultiAmounts || netPayYtd == 0L) {
+                            netPayYtd = maxOf(netPayYtd, ytdAmt)
+                        }
                     }
                     lower.startsWith("total taxes") || lower.startsWith("statutory taxes") || Regex("^taxes\\b").containsMatchIn(lower) -> {
-                        explicitTaxesYtd = maxOf(explicitTaxesYtd, ytdAmt)
+                        if (hasMultiAmounts) {
+                            explicitTaxesYtd = maxOf(explicitTaxesYtd, ytdAmt)
+                        } else {
+                            explicitTaxesSingleCol = maxOf(explicitTaxesSingleCol, ytdAmt)
+                        }
                     }
                     lower.startsWith("total benefits") || Regex("^benefits\\b").containsMatchIn(lower) -> {
-                        explicitBenefitsYtd = maxOf(explicitBenefitsYtd, ytdAmt)
+                        if (hasMultiAmounts) {
+                            explicitBenefitsYtd = maxOf(explicitBenefitsYtd, ytdAmt)
+                        } else {
+                            explicitBenefitsSingleCol = maxOf(explicitBenefitsSingleCol, ytdAmt)
+                        }
                     }
                     lower.startsWith("total retirement") || Regex("^retirement\\b").containsMatchIn(lower) -> {
-                        explicitRetirementYtd = maxOf(explicitRetirementYtd, ytdAmt)
+                        if (hasMultiAmounts) {
+                            explicitRetirementYtd = maxOf(explicitRetirementYtd, ytdAmt)
+                        } else {
+                            explicitRetirementSingleCol = maxOf(explicitRetirementSingleCol, ytdAmt)
+                        }
                     }
-                    retirementKeywords.any { lower.contains(it) } && !lower.contains("match") && !lower.contains("employer") -> {
-                        summedRetirementYtd += ytdAmt
+                    !looksLikeWageOrLoanLine &&
+                        retirementKeywords.any { lower.contains(it) } &&
+                        !lower.contains("match") &&
+                        !lower.contains("employer") -> {
+                        retirementByLabel[labelKey] = maxOf(retirementByLabel[labelKey] ?: 0L, ytdAmt)
                     }
-                    taxKeywords.any { lower.contains(it) } -> {
-                        summedTaxesYtd += ytdAmt
+                    !looksLikeWageOrLoanLine && taxKeywords.any { lower.contains(it) } -> {
+                        taxByLabel[labelKey] = maxOf(taxByLabel[labelKey] ?: 0L, ytdAmt)
                     }
-                    benefitKeywords.any { lower.contains(it) } && !lower.contains("employer") -> {
-                        summedBenefitsYtd += ytdAmt
+                    !looksLikeWageOrLoanLine &&
+                        benefitKeywords.any { lower.contains(it) } &&
+                        !lower.contains("employer") -> {
+                        benefitByLabel[labelKey] = maxOf(benefitByLabel[labelKey] ?: 0L, ytdAmt)
                     }
                 }
             }
         }
 
-        val finalTaxes = if (explicitTaxesYtd > 0L) explicitTaxesYtd else summedTaxesYtd
-        val finalBenefits = if (explicitBenefitsYtd > 0L) explicitBenefitsYtd else summedBenefitsYtd
-        val finalRetirement = if (explicitRetirementYtd > 0L) explicitRetirementYtd else summedRetirementYtd
+        val grossYtd = if (grossYtdMultiCol > 0L) maxOf(grossYtdMultiCol, grossYtdSingleCol) else grossYtdSingleCol
+        val summedTaxesYtd = taxByLabel.values.sum()
+        val summedBenefitsYtd = benefitByLabel.values.sum()
+        val summedRetirementYtd = retirementByLabel.values.sum()
+
+        val finalTaxes = maxOf(explicitTaxesYtd, summedTaxesYtd).takeIf { it > 0L } ?: explicitTaxesSingleCol
+        val finalBenefits = maxOf(explicitBenefitsYtd, summedBenefitsYtd).takeIf { it > 0L } ?: explicitBenefitsSingleCol
+        val finalRetirement = maxOf(explicitRetirementYtd, summedRetirementYtd).takeIf { it > 0L } ?: explicitRetirementSingleCol
 
         return AdpPaystubSummary(
             year = detectedDate.year,
@@ -285,7 +338,9 @@ object AdpPaystubParser {
             val cents = parseAmountTokenCents(m.value)
             if (idx > 0) {
                 val gapText = line.substring(matches[idx - 1].range.last + 1, m.range.first).trim()
-                val startsNewSegment = gapText.any { it.isLetter() }
+                val gapClean = gapText.replace(Regex("[^A-Za-z]"), "").lowercase(Locale.US)
+                val isInlineMarker = gapClean.isEmpty() || gapClean in setOf("ytd", "cr", "dr", "pre", "post")
+                val startsNewSegment = !isInlineMarker
                 if (startsNewSegment) {
                     if (currentLabel.isNotBlank() && currentAmounts.isNotEmpty()) {
                         result += currentLabel to currentAmounts.toList()

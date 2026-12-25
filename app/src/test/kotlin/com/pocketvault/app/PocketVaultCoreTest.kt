@@ -1353,4 +1353,41 @@ class PocketVaultCoreTest {
             janToAprDelta > -500_000L,
         )
     }
+
+    @Test
+    fun adpPaystubParserHandlesSinglePeriodTopSummaryNcIncomeTaxWageLinesAndPercentages() {
+        val realAdpText = """
+            Earnings Statement
+            Period Ending: 12/12/2026    Pay Date: 12/18/2026
+            Summary (This Period)
+            Gross Pay $5,000.00
+            Taxes -$1,420.00
+            Retirement -$650.00
+            Benefits -$180.00
+            Earnings         Rate     Hours     This Period     Year to Date
+            Regular          62.50    80.00     5,000.00        125,000.00
+            Gross Pay                           5,000.00        125,000.00
+            Statutory Taxes                     This Period     Year to Date
+            Federal Income Tax                  -800.00         19,200.00
+            Social Security Tax                 -310.00          7,750.00
+            Medicare Tax                         -72.50          1,812.50
+            NC Income Tax                       -237.50          5,700.00
+            Medicare Wages                      5,000.00        125,000.00
+            Deductions                          This Period     Year to Date
+            401(k) Pre-Tax   6.00%              -650.00         16,250.00   ADP RS Employer Match  375.00  9,375.00
+            401(k) Eligible Wages               5,000.00        125,000.00
+            Medical Pre-Tax                     -180.00          4,320.00
+            Net Pay                             2,750.00        70,000.00
+        """.trimIndent()
+
+        val parsed = com.pocketvault.app.data.importer.AdpPaystubParser.parsePaystubText(realAdpText, "adp_2026.pdf")
+        assertEquals(2026, parsed.year)
+        assertEquals(12_500_000L, parsed.grossYtdCents)
+        // Taxes = 19,200 + 7,750 + 1,812.50 + 5,700 = 34,462.50 (excludes Medicare Wages 125,000 & ignores single-period Taxes 1,420)
+        assertEquals(3_446_250L, parsed.taxesYtdCents)
+        // 401(k) = 16,250 (excludes 401(k) Eligible Wages 125,000 & ignores 6.00% and single-period Retirement 650)
+        assertEquals(1_625_000L, parsed.retirementYtdCents)
+        assertEquals(937_500L, parsed.employerMatchYtdCents)
+        assertEquals(432_000L, parsed.benefitsYtdCents)
+    }
 }
