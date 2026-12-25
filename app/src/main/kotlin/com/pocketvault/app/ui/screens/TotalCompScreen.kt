@@ -82,7 +82,9 @@ fun TotalCompContent(
     val currentYear = remember { LocalDate.now().year }
     val availableYears = remember(state.transactions, state.adpPaystubsByYear, state.taxFormsByYear, currentYear) {
         val txYears = state.transactions.map { it.postedDate.year }.toSet()
-        (txYears + state.adpPaystubsByYear.keys + state.taxFormsByYear.keys + currentYear).sortedDescending()
+        (txYears + state.adpPaystubsByYear.keys + state.taxFormsByYear.keys + currentYear)
+            .filter { it >= 2025 }
+            .sortedDescending()
     }
     var selectedYear by remember { mutableIntStateOf(availableYears.firstOrNull() ?: currentYear) }
     var showAllCashItems by remember { mutableStateOf(false) }

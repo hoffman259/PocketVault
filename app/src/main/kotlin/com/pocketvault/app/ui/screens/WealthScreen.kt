@@ -269,7 +269,8 @@ private fun WealthOverviewContent(
     ) {
         val rawIncome = FinanceAnalyticsEngine.dedupeOverlappingTransactions(
             state.transactions.filter { tx ->
-                !tx.isTransfer &&
+                tx.postedDate.year >= 2025 &&
+                    !tx.isTransfer &&
                     tx.amountCents > 0L &&
                     !FinanceAnalyticsEngine.isExpenseRefund(tx, catMap) &&
                     !FinanceAnalyticsEngine.isInvestmentOrSchwabAccount(acctMap[tx.accountId]) &&
