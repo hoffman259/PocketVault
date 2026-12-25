@@ -1729,7 +1729,7 @@ object FinanceAnalyticsEngine {
     ): EmployerMatchEstimate {
         val adpMatch = projectedAdp?.employerMatchCents ?: 0L
         if (adpMatch > 0L) {
-            return EmployerMatchEstimate(totalMatchCents = maxOf(adpMatch, summary.employerMatchCents))
+            return EmployerMatchEstimate(totalMatchCents = adpMatch)
         }
         if (summary.employerMatchCents <= 0L) {
             return EmployerMatchEstimate(totalMatchCents = 0L)

@@ -94,7 +94,7 @@ fun TotalCompContent(
     var showEditAdpDialog by remember { mutableStateOf(false) }
     var showEditFinishProsDialog by remember { mutableStateOf(false) }
     var editingTaxForm by remember { mutableStateOf<TaxFormSummary?>(null) }
-    var projectPostStubDeposits by remember { mutableStateOf(true) }
+    var projectPostStubDeposits by remember { mutableStateOf(false) }
     var transferCandidate by remember { mutableStateOf<Transaction?>(null) }
     val acctMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
@@ -1163,13 +1163,14 @@ fun TotalCompContent(
                         onSaveAdpPaystub(
                             AdpPaystubSummary(
                                 year = selectedYear,
-                                payDateIso = adpStub?.payDateIso ?: LocalDate.now().toString(),
+                                payDateIso = LocalDate.now().toString(),
                                 fileName = adpStub?.fileName ?: "Manual ADP Entry",
                                 grossYtdCents = fieldToCents(grossStr),
                                 taxesYtdCents = fieldToCents(taxesStr),
                                 benefitsYtdCents = fieldToCents(benefitsStr),
                                 retirementYtdCents = fieldToCents(retirementStr),
                                 employerMatchYtdCents = fieldToCents(matchStr),
+                                netPayYtdCents = adpStub?.netPayYtdCents ?: 0L,
                             ),
                         )
                         showEditAdpDialog = false
