@@ -199,6 +199,8 @@ data class AssetAllocationSlice(
 data class NetWorthPoint(
     val date: LocalDate,
     val netWorthCents: Long,
+    val cashDebtCents: Long? = null,
+    val investmentsCents: Long? = null,
 )
 
 data class PortfolioSummary(
@@ -2293,13 +2295,18 @@ object FinanceAnalyticsEngine {
         }
 
         // 7. Assemble final daily history: reconstructed daily points before anchorDate + snapshot points on/after anchorDate
-        val historyByDate = linkedMapOf<LocalDate, Long>()
+        val historyByDate = linkedMapOf<LocalDate, NetWorthPoint>()
         if (startDate.isBefore(anchorDate)) {
             var d = startDate
             while (d.isBefore(anchorDate)) {
                 val cashPart = dailyCashDebt[d] ?: nonInvAnchorTotal
                 val invPart = dailyInvestments[d] ?: invAnchorTotal
-                historyByDate[d] = cashPart + invPart
+                historyByDate[d] = NetWorthPoint(
+                    date = d,
+                    netWorthCents = cashPart + invPart,
+                    cashDebtCents = cashPart,
+                    investmentsCents = invPart,
+                )
                 d = d.plusDays(1)
             }
         }
@@ -2311,14 +2318,23 @@ object FinanceAnalyticsEngine {
             if (exact != null) {
                 lastSnapVal = exact
             }
-            historyByDate[snapCursor] = lastSnapVal
+            historyByDate[snapCursor] = if (snapCursor == referenceDate) {
+                NetWorthPoint(
+                    date = snapCursor,
+                    netWorthCents = lastSnapVal,
+                    cashDebtCents = cashTotal - debtTotal,
+                    investmentsCents = investmentTotal,
+                )
+            } else {
+                NetWorthPoint(date = snapCursor, netWorthCents = lastSnapVal)
+            }
             snapCursor = snapCursor.plusDays(1)
         }
 
         val history = historyByDate.entries
             .filter { !it.key.isBefore(minChartDate) }
             .sortedBy { it.key }
-            .map { NetWorthPoint(it.key, it.value) }
+            .map { it.value }
 
         return PortfolioSummary(
             netWorthCents = netWorth,

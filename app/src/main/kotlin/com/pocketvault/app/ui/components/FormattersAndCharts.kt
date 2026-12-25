@@ -235,8 +235,17 @@ fun NetWorthLineChart(
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = lineColor,
-                modifier = Modifier.padding(bottom = 4.dp),
             )
+            if (inspected.cashDebtCents != null && inspected.investmentsCents != null) {
+                Text(
+                    text = "Cash & Debt: ${MoneyFormat.format(inspected.cashDebtCents, wholeDollars = true)} • Investments: ${MoneyFormat.format(inspected.investmentsCents, wholeDollars = true)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            } else {
+                Spacer(Modifier.height(4.dp))
+            }
         }
         Row(
             modifier = Modifier
