@@ -2203,6 +2203,7 @@ object FinanceAnalyticsEngine {
             cashFlowByDate[date] = (cashFlowByDate[date] ?: 0L) + cents
         }
 
+        val cashFloor = minOf(nonInvAnchorTotal, 0L)
         val dailyCashDebt = HashMap<LocalDate, Long>()
         if (startDate.isBefore(anchorDate)) {
             var runningCash = nonInvAnchorTotal
@@ -2214,7 +2215,7 @@ object FinanceAnalyticsEngine {
                 // If cursor == anchorDate, anchor balance already reflects anchorDate's end-of-day,
                 // while earlierCashTxs only has dates strictly before anchorDate.
                 if (cursor.isBefore(anchorDate)) {
-                    runningCash -= flowOnCursor
+                    runningCash = (runningCash - flowOnCursor).coerceAtLeast(cashFloor)
                 }
                 dailyCashDebt[prevDay] = runningCash
                 cursor = prevDay
@@ -2435,18 +2436,23 @@ object FinanceAnalyticsEngine {
      * month's median paycheck amount. Prevents missing early-2025 income from inflating Jan 2025
      * net worth and creating a false multi-month drop.
      */
-    fun extrapolateMissingEarlier2025Payroll(
-        earlierCashTxs: List<Transaction>,
+    /**
+     * Generates synthetic Transaction rows for missing early-2025 Primary (e.g. Jan-Jun 2025)
+     * and Finish Pros (e.g. Jan-Aug 2025) paychecks so they appear in the Income by Source list
+     * as clearly labeled estimated entries.
+     */
+    fun buildExtrapolated2025PayrollTransactions(
+        existingIncomeTxs: List<Transaction>,
         catMap: Map<String, Category>,
-    ): Map<LocalDate, Long> {
+    ): List<Transaction> {
         val jan1 = LocalDate.of(2025, 1, 1)
         val gapCutoff = LocalDate.of(2025, 1, 20)
-        val deposits2025 = earlierCashTxs.filter { tx ->
+        val deposits2025 = existingIncomeTxs.filter { tx ->
             tx.postedDate.year == 2025 &&
                 tx.amountCents >= 20_000L &&
                 !isExpenseRefund(tx, catMap)
         }
-        if (deposits2025.isEmpty()) return emptyMap()
+        if (deposits2025.isEmpty()) return emptyList()
 
         fun isFpTx(tx: Transaction): Boolean {
             val combined = "${tx.merchant} ${tx.rawDescription}".lowercase(java.util.Locale.US)
@@ -2454,15 +2460,15 @@ object FinanceAnalyticsEngine {
             return combined.contains("finish pros") || combined.contains("finishpro") || key.contains("finishpro")
         }
 
-        val out = HashMap<LocalDate, Long>()
+        val synthetic = mutableListOf<Transaction>()
 
-        fun extrapolateStream(streamTxs: List<Transaction>) {
+        fun emitForStream(streamTxs: List<Transaction>, tag: String) {
             if (streamTxs.size < 2) return
             val sorted = streamTxs.sortedBy { it.postedDate }
-            val earliest = sorted.first().postedDate
+            val template = sorted.first()
+            val earliest = template.postedDate
             if (!earliest.isAfter(gapCutoff)) return
 
-            // Use the earliest observed month's deposits (e.g. July 2025) to anchor the paycheck amount
             val earliestYm = YearMonth.from(earliest)
             val firstMonthAmts = sorted
                 .filter { YearMonth.from(it.postedDate) == earliestYm }
@@ -2489,16 +2495,24 @@ object FinanceAnalyticsEngine {
 
             var cursor = earliest.minusDays(cadenceDays)
             while (!cursor.isBefore(jan1)) {
-                out[cursor] = (out[cursor] ?: 0L) + paycheckCents
+                synthetic += Transaction(
+                    id = "est_2025_${tag}_$cursor",
+                    externalId = null,
+                    fingerprint = "est_2025_${tag}_$cursor",
+                    accountId = template.accountId,
+                    postedDate = cursor,
+                    amountCents = paycheckCents,
+                    merchant = template.merchant,
+                    rawDescription = template.rawDescription,
+                    categoryId = template.categoryId,
+                    notes = "Estimated (extrapolated)",
+                )
                 cursor = cursor.minusDays(cadenceDays)
             }
         }
 
-        // 1. Finish Pros stream in 2025 (e.g. missing Jan-Aug 2025)
-        val fpTxs = deposits2025.filter { isFpTx(it) }
-        extrapolateStream(fpTxs)
+        emitForStream(deposits2025.filter { isFpTx(it) }, "fp")
 
-        // 2. Primary employer payroll stream in 2025 (e.g. missing Jan-Jun 2025)
         val nonFpCandidates = deposits2025.filter { tx ->
             if (isFpTx(tx)) return@filter false
             if (tx.amountCents < 50_000L) return@filter false
@@ -2523,9 +2537,17 @@ object FinanceAnalyticsEngine {
             .filter { it.size >= 2 }
             .maxByOrNull { list -> list.sumOf { it.amountCents } }
         if (primaryStream != null) {
-            extrapolateStream(primaryStream)
+            emitForStream(primaryStream, "primary")
         }
 
-        return out
+        return synthetic
     }
+
+    fun extrapolateMissingEarlier2025Payroll(
+        earlierCashTxs: List<Transaction>,
+        catMap: Map<String, Category>,
+    ): Map<LocalDate, Long> =
+        buildExtrapolated2025PayrollTransactions(earlierCashTxs, catMap)
+            .groupBy { it.postedDate }
+            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
 }

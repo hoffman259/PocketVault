@@ -267,7 +267,7 @@ private fun WealthOverviewContent(
         state.adpPaystubsByYear,
         state.taxFormsByYear,
     ) {
-        val rawIncome = FinanceAnalyticsEngine.dedupeOverlappingTransactions(
+        val actualIncome = FinanceAnalyticsEngine.dedupeOverlappingTransactions(
             state.transactions.filter { tx ->
                 tx.postedDate.year >= 2025 &&
                     !tx.isTransfer &&
@@ -277,6 +277,11 @@ private fun WealthOverviewContent(
                     catMap[tx.categoryId]?.isTransfer != true
             },
         )
+        val extrapolated2025Income = FinanceAnalyticsEngine.buildExtrapolated2025PayrollTransactions(
+            existingIncomeTxs = actualIncome,
+            catMap = catMap,
+        )
+        val rawIncome = actualIncome + extrapolated2025Income
         val rawByKey = rawIncome
             .groupBy { tx ->
                 FinanceAnalyticsEngine.recurringMerchantKey(tx)
@@ -663,11 +668,12 @@ private fun WealthOverviewContent(
                                 val showAllForGroup = selectedIncomeSourceKey != null || grp.key in expandedIncomeSources
                                 val displayedTxs = if (showAllForGroup) grp.transactions else grp.transactions.take(5)
                                 displayedTxs.forEach { tx ->
+                                    val isEstimated = tx.id.startsWith("est_2025_")
                                     val acctLabel = acctMap[tx.accountId]?.shortAccountLabel
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { transferCandidateTx = tx }
+                                            .then(if (!isEstimated) Modifier.clickable { transferCandidateTx = tx } else Modifier)
                                             .padding(vertical = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
@@ -678,9 +684,16 @@ private fun WealthOverviewContent(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 fontWeight = FontWeight.Medium,
                                             )
-                                            if (!acctLabel.isNullOrBlank()) {
+                                            val subLabel = buildString {
+                                                if (!acctLabel.isNullOrBlank()) append(acctLabel)
+                                                if (isEstimated) {
+                                                    if (isNotEmpty()) append(" • ")
+                                                    append("Estimated")
+                                                }
+                                            }
+                                            if (subLabel.isNotEmpty()) {
                                                 Text(
-                                                    text = acctLabel,
+                                                    text = subLabel,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )

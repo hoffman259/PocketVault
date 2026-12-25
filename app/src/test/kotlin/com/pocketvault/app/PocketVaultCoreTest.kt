@@ -1352,6 +1352,17 @@ class PocketVaultCoreTest {
             "Expected no false Jan->Apr drop, got delta=$janToAprDelta (jan=${janPt.netWorthCents}, apr=${aprPt.netWorthCents})",
             janToAprDelta > -500_000L,
         )
+        // Cash & Debt must never drift negative when current cash is positive
+        assertTrue(summary.netWorthHistory.all { (it.cashDebtCents ?: 0L) >= 0L })
+
+        // Verify Income by Source list receives extrapolated Jan-Jun Primary ($1,900) and Jan-Aug Finish Pros ($1,500) entries
+        val synth = FinanceAnalyticsEngine.buildExtrapolated2025PayrollTransactions(txs, DefaultCategories.all.associateBy { it.id })
+        val synthPrimary = synth.filter { it.id.startsWith("est_2025_primary_") }
+        val synthFp = synth.filter { it.id.startsWith("est_2025_fp_") }
+        assertTrue("Expected Jan-Jun primary extrapolated entries, got ${synthPrimary.size}", synthPrimary.size >= 12)
+        assertTrue(synthPrimary.all { it.amountCents == 190_000L && it.postedDate.isBefore(LocalDate.of(2025, 7, 1)) })
+        assertTrue("Expected Jan-Aug Finish Pros extrapolated entries, got ${synthFp.size}", synthFp.size >= 16)
+        assertTrue(synthFp.all { it.amountCents == 150_000L && it.postedDate.isBefore(LocalDate.of(2025, 9, 1)) })
     }
 
     @Test
