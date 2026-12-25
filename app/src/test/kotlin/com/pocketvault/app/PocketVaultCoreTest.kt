@@ -1159,4 +1159,90 @@ class PocketVaultCoreTest {
         val elapsedMs = System.currentTimeMillis() - startMs
         assertTrue("Unlock analytics took too long: ${elapsedMs}ms", elapsedMs < 2_000L)
     }
+
+    @Test
+    fun daycareRecurringDetectedTopMerchantsMergesCfcuW2ParsesUncommadAndFinishProsUses1676Tax() {
+        val accounts = listOf(
+            Account("chk", "s1", "Checking", "Bank", AccountType.CHECKING, 1_000_000L),
+        )
+        // 1. Weekly daycare (Harps Mill) + monthly CFCU variants in Top Merchants
+        val txs = listOf(
+            Transaction("d1", "e1", "fd1", "chk", LocalDate.of(2026, 11, 20), -35_000L, "Harps Mill Creative School", "HARPS MILL", DefaultCategories.PERSONAL),
+            Transaction("d2", "e2", "fd2", "chk", LocalDate.of(2026, 11, 27), -35_000L, "Harps Mill Creative School", "HARPS MILL", DefaultCategories.PERSONAL),
+            Transaction("d3", "e3", "fd3", "chk", LocalDate.of(2026, 12, 4), -45_000L, "Harps Mill Creative School", "HARPS MILL", DefaultCategories.PERSONAL), // registration fee bump
+            Transaction("d4", "e4", "fd4", "chk", LocalDate.of(2026, 12, 11), -35_000L, "Harps Mill Creative School", "HARPS MILL", DefaultCategories.PERSONAL),
+            Transaction("d5", "e5", "fd5", "chk", LocalDate.of(2026, 12, 18), -35_000L, "Harps Mill Creative School", "HARPS MILL", DefaultCategories.PERSONAL),
+            Transaction("cf1", "e6", "fc1", "chk", LocalDate.of(2026, 12, 1), -40_000L, "CFCU", "CFCU", DefaultCategories.PERSONAL),
+            Transaction("cf2", "e7", "fc2", "chk", LocalDate.of(2026, 12, 5), -30_000L, "CFCU Auto Loan", "CFCU AUTO LOAN", DefaultCategories.PERSONAL),
+            Transaction("cf3", "e8", "fc3", "chk", LocalDate.of(2026, 12, 10), -20_000L, "Withdrawal from CFCU Loan", "ACH WITHDRAWAL CFCU LOAN", DefaultCategories.PERSONAL),
+        )
+
+        val recurring = FinanceAnalyticsEngine.detectRecurringCharges(txs, DefaultCategories.all, accounts)
+        val daycare = recurring.monthly.firstOrNull { it.merchant.contains("Harps Mill", ignoreCase = true) }
+        assertTrue("Expected Harps Mill daycare in recurring charges: ${recurring.monthly}", daycare != null)
+        assertEquals(35_000L * 52L, daycare!!.estimatedAnnualCents)
+
+        // 2. Top Merchants merges all 3 CFCU variants into a single entry
+        val breakdown = FinanceAnalyticsEngine.computeSpendingBreakdown(
+            transactions = txs,
+            categories = DefaultCategories.all,
+            timeframe = Timeframe.MONTHLY,
+            referenceDate = LocalDate.of(2026, 12, 25),
+            accounts = accounts,
+        )
+        val cfcuEntries = breakdown.topMerchants.filter { it.merchant.contains("cfcu", ignoreCase = true) }
+        assertEquals(1, cfcuEntries.size)
+        assertEquals(90_000L, cfcuEntries.first().totalCents)
+        assertEquals(3, cfcuEntries.first().transactionCount)
+
+        // 3. W-2 parser handles uncommad amounts (e.g. 128500.00) and wrapped headers
+        val uncommadW2 = """
+            Form W-2 Wage and Tax Statement 2025
+            c Employer's name, address, and ZIP code
+            LIGHTHOUSE INC
+            1 Wages, tips, other
+            compensation   2 Federal income tax withheld
+            110000.00   19200.00
+            3 Social security wages   4 Social security tax withheld
+            128500.00   7967.00
+            5 Medicare wages and tips   6 Medicare tax withheld
+            128500.00   1863.25
+            12a D 18500.00
+            16 State wages, tips, etc.   17 State income tax
+            110000.00   4972.50
+        """.trimIndent()
+        val parsedW2 = com.pocketvault.app.data.importer.TaxFormParser.parseTaxFormText(uncommadW2, "w2_2025.pdf")
+        assertEquals(2025, parsedW2.taxYear)
+        assertEquals("LIGHTHOUSE INC", parsedW2.payerName)
+        assertEquals(11_000_000L, parsedW2.box1WagesCents)
+        assertEquals(12_850_000L, parsedW2.grossWagesCents)
+        assertEquals(1_920_000L, parsedW2.federalTaxWithheldCents)
+        assertEquals(796_700L, parsedW2.socialSecurityTaxCents)
+        assertEquals(186_325L, parsedW2.medicareTaxCents)
+        assertEquals(497_250L, parsedW2.stateTaxWithheldCents)
+        assertEquals(1_850_000L, parsedW2.retirement401kCents)
+
+        // 4. Finish Pros 16.76% assumed tax withholding
+        val emptySummary = com.pocketvault.app.domain.analytics.TotalCompensationSummary(year = 2026)
+        val resolved = FinanceAnalyticsEngine.resolveAnnualCompensation(
+            summary = emptySummary,
+            projectedAdp = null,
+            yearTaxForms = emptyList(),
+            finishProsManualOverrideCents = 5_500_000L, // $55,000
+        )
+        assertEquals(921_800L, resolved.finishProsTaxesWithheldCents) // 16.76% of $55,000 = $9,218.00
+
+        val fpSourceYear = FinanceAnalyticsEngine.resolveIncomeSourceYearTotal(
+            year = 2026,
+            directDepositCents = 832_400L, // net after 16.76% tax on $10,000
+            isPrimaryEmployer = false,
+            isFinishPros = true,
+            yearSummary = emptySummary,
+            adpPaystubsByYear = emptyMap(),
+            taxFormsByYear = emptyMap(),
+        )
+        assertTrue(fpSourceYear.isGrossAdjusted)
+        assertEquals(1_000_000L, fpSourceYear.displayTotalCents)
+        assertEquals(167_600L, fpSourceYear.taxesCents)
+    }
 }

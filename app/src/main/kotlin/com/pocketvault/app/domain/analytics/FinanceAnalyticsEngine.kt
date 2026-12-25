@@ -293,13 +293,40 @@ object FinanceAnalyticsEngine {
             }
             .sortedByDescending { it.totalCents }
 
-        val topMerchants = expenses
+        // Merge merchant aliases (e.g. "CFCU", "CFCU Auto Loan", "Withdrawal from CFCU")
+        // so the same merchant is never listed multiple times in Top Merchants.
+        val rawMerchantGroups = expenses
             .groupBy { recurringMerchantKey(it).ifEmpty { it.merchant.lowercase() } }
-            .map { (_, txs) ->
+            .entries
+            .sortedBy { it.key.length }
+
+        val mergedMerchantGroups = mutableListOf<Triple<MutableSet<String>, MutableSet<String>, MutableList<Transaction>>>()
+        for ((key, txs) in rawMerchantGroups) {
+            val cleanName = TransactionFingerprint.cleanMerchant(
+                txs.maxByOrNull { it.postedDate }?.merchant ?: txs.first().merchant,
+            )
+            val normDisplay = cleanName.lowercase()
+            val match = mergedMerchantGroups.firstOrNull { (keys, displays, _) ->
+                normDisplay in displays || keys.any { existing -> keysRepresentSameMerchant(existing, key) }
+            }
+            if (match != null) {
+                match.first.add(key)
+                match.second.add(normDisplay)
+                match.third.addAll(txs)
+            } else {
+                mergedMerchantGroups += Triple(mutableSetOf(key), mutableSetOf(normDisplay), txs.toMutableList())
+            }
+        }
+
+        val topMerchants = mergedMerchantGroups
+            .map { (_, _, txs) ->
                 val primaryCat = txs.groupingBy { it.categoryId }.eachCount().maxByOrNull { it.value }?.key
-                val cleanDisplay = TransactionFingerprint.cleanMerchant(
-                    txs.maxByOrNull { it.postedDate }?.merchant ?: txs.first().merchant,
-                )
+                // Prefer the shortest clean display name (e.g. "CFCU" over "Cfcu Auto Loan") or latest merchant
+                val cleanDisplay = txs
+                    .map { TransactionFingerprint.cleanMerchant(it.merchant) }
+                    .filter { it.isNotBlank() && it != "Unknown Merchant" }
+                    .minByOrNull { it.length }
+                    ?: TransactionFingerprint.cleanMerchant(txs.first().merchant)
                 MerchantSpendSummary(
                     merchant = cleanDisplay,
                     categoryName = catMap[primaryCat]?.name ?: "Uncategorized",
@@ -809,12 +836,40 @@ object FinanceAnalyticsEngine {
             val latestAmt = abs(latest.amountCents)
             val prevAmt = if (sorted.size >= 2) abs(sorted[sorted.size - 2].amountCents) else null
             val catName = catMap[latest.categoryId]?.name ?: "Uncategorized"
+            val catNameLower = catName.lowercase()
             val acctLabel = accountMap[latest.accountId]?.shortAccountLabel
             val descLower = "${latest.merchant} ${latest.rawDescription}".lowercase()
-            val isRecurringFriendly = latest.categoryId in recurringFriendlyCats || latest.isRecurring
+            val recurringFriendlyKeywords = listOf(
+                "daycare",
+                "childcare",
+                "child care",
+                "preschool",
+                "pre-school",
+                "tuition",
+                "harps mill",
+                "creative school",
+                "montessori",
+                "kindercare",
+                "goddard",
+                "primrose",
+                "bright horizons",
+                "learning center",
+                "academy",
+                "afterschool",
+                "after school",
+                "ymca",
+            )
+            val isRecurringFriendly = latest.categoryId in recurringFriendlyCats ||
+                latest.isRecurring ||
+                recurringFriendlyKeywords.any { kw -> descLower.contains(kw) || catNameLower.contains(kw) } ||
+                catNameLower.contains("loan") ||
+                catNameLower.contains("mortgage") ||
+                catNameLower.contains("school")
             val daysSinceLatest = java.time.temporal.ChronoUnit.DAYS.between(latest.postedDate, latestDatasetDate)
 
             var detectedCadence: RecurringCadence? = null
+            var weeklyOrBiweeklyAnnualCents: Long? = null
+            var weeklyOrBiweeklyNextDate: LocalDate? = null
 
             if (sorted.size >= 2) {
                 val distinctMonths = sorted.map { YearMonth.from(it.postedDate) }.distinct()
@@ -830,16 +885,18 @@ object FinanceAnalyticsEngine {
                     val medianGap = sortedGaps[sortedGaps.size / 2]
                     val amounts = sorted.map { abs(it.amountCents) }
                     val medianAmt = amounts.sorted()[amounts.size / 2]
-                    val tightAmountConsistent = amounts.all { amt ->
+                    val withinTightBandCount = amounts.count { amt ->
                         medianAmt > 0L && (abs(amt - medianAmt) <= 200L || abs(amt - medianAmt).toDouble() / medianAmt <= 0.15)
                     }
+                    // Allow up to 25% of charges to deviate (e.g. annual daycare registration fee or tuition hike)
+                    val tightAmountConsistent = withinTightBandCount.toDouble() / amounts.size.toDouble() >= 0.75
                     val yearlyAmountConsistent = amounts.all { amt ->
                         medianAmt > 0L && abs(amt - medianAmt).toDouble() / medianAmt <= 0.20
                     }
 
                     val monthlyCoverage = distinctMonths.size.toDouble() / spanMonths.toDouble()
                     val consistentMonthlyGaps = gaps.count { it in 22L..40L }.toDouble() / gaps.size.toDouble() >= 0.75
-                    val roughlyOncePerMonth = sorted.size <= distinctMonths.size + 1
+                    val roughlyOncePerMonth = sorted.size <= distinctMonths.size + (if (isRecurringFriendly) 2 else 1)
 
                     val isYearly = medianGap in 330L..400L &&
                         roughlyOncePerMonth &&
@@ -851,15 +908,39 @@ object FinanceAnalyticsEngine {
                         roughlyOncePerMonth &&
                         medianGap in 25L..36L &&
                         consistentMonthlyGaps &&
-                        monthlyCoverage >= 0.80 &&
+                        monthlyCoverage >= (if (isRecurringFriendly) 0.70 else 0.80) &&
                         (
                             (distinctMonths.size >= 3 && (isRecurringFriendly || tightAmountConsistent)) ||
                                 (isRecurringFriendly && distinctMonths.size == 2 && spanMonths == 2 && daysSinceLatest <= 45L)
                             )
 
+                    val isWeekly = !isYearly && !isConsistentMonthly &&
+                        sorted.size >= 4 &&
+                        daysSinceLatest <= 28L &&
+                        medianGap in 5L..9L &&
+                        gaps.count { it in 5L..10L }.toDouble() / gaps.size.toDouble() >= 0.70 &&
+                        (isRecurringFriendly || tightAmountConsistent)
+
+                    val isBiweekly = !isYearly && !isConsistentMonthly && !isWeekly &&
+                        sorted.size >= 3 &&
+                        daysSinceLatest <= 35L &&
+                        medianGap in 11L..17L &&
+                        gaps.count { it in 11L..18L }.toDouble() / gaps.size.toDouble() >= 0.70 &&
+                        (isRecurringFriendly || tightAmountConsistent)
+
                     when {
                         isYearly -> detectedCadence = RecurringCadence.YEARLY
                         isConsistentMonthly -> detectedCadence = RecurringCadence.MONTHLY
+                        isWeekly -> {
+                            detectedCadence = RecurringCadence.MONTHLY
+                            weeklyOrBiweeklyAnnualCents = latestAmt * 52L
+                            weeklyOrBiweeklyNextDate = latest.postedDate.plusWeeks(1)
+                        }
+                        isBiweekly -> {
+                            detectedCadence = RecurringCadence.MONTHLY
+                            weeklyOrBiweeklyAnnualCents = latestAmt * 26L
+                            weeklyOrBiweeklyNextDate = latest.postedDate.plusWeeks(2)
+                        }
                     }
                 }
             } else if (isRecurringFriendly) {
@@ -875,22 +956,23 @@ object FinanceAnalyticsEngine {
             }
 
             if (detectedCadence != null) {
-                val nextDate = when (detectedCadence) {
+                val nextDate = weeklyOrBiweeklyNextDate ?: when (detectedCadence) {
                     RecurringCadence.MONTHLY -> latest.postedDate.plusMonths(1)
                     RecurringCadence.YEARLY -> latest.postedDate.plusYears(1)
                 }
-                val annualCents = when (detectedCadence) {
+                val annualCents = weeklyOrBiweeklyAnnualCents ?: when (detectedCadence) {
                     RecurringCadence.MONTHLY -> latestAmt * 12L
                     RecurringCadence.YEARLY -> latestAmt
                 }
+                val displayAmt = if (weeklyOrBiweeklyAnnualCents != null) annualCents / 12L else latestAmt
                 val item = RecurringCharge(
                     id = "rec_${detectedCadence.name.lowercase()}_$key",
                     merchant = TransactionFingerprint.cleanMerchant(latest.merchant),
                     categoryName = catName,
                     accountLabel = acctLabel,
                     cadence = detectedCadence,
-                    latestAmountCents = latestAmt,
-                    previousAmountCents = prevAmt,
+                    latestAmountCents = displayAmt,
+                    previousAmountCents = if (weeklyOrBiweeklyAnnualCents != null) null else prevAmt,
                     estimatedAnnualCents = annualCents,
                     lastChargedDate = latest.postedDate,
                     nextExpectedDate = nextDate,
@@ -1525,6 +1607,18 @@ object FinanceAnalyticsEngine {
                     sourceNote = "W-2",
                 )
             }
+            if (directDepositCents > 0L) {
+                val estGross = kotlin.math.round(directDepositCents.toDouble() / (1.0 - FINISH_PROS_ASSUMED_TAX_RATE)).toLong()
+                val estTaxes = (estGross - directDepositCents).coerceAtLeast(0L)
+                return IncomeSourceYearTotal(
+                    year = year,
+                    directDepositCents = directDepositCents,
+                    displayTotalCents = estGross,
+                    taxesCents = estTaxes,
+                    isGrossAdjusted = estGross > directDepositCents,
+                    sourceNote = "Est. 16.76% tax",
+                )
+            }
             return IncomeSourceYearTotal(
                 year = year,
                 directDepositCents = directDepositCents,
@@ -1660,6 +1754,8 @@ object FinanceAnalyticsEngine {
         return EmployerMatchEstimate(totalMatchCents = summary.employerMatchCents)
     }
 
+    const val FINISH_PROS_ASSUMED_TAX_RATE = 0.1676
+
     fun isFinishProsTaxForm(form: com.pocketvault.app.data.importer.TaxFormSummary): Boolean {
         val combined = "${form.payerName} ${form.fileName} ${form.id}".lowercase(java.util.Locale.US)
         val compact = combined.replace(Regex("[^a-z0-9]"), "")
@@ -1721,6 +1817,12 @@ object FinanceAnalyticsEngine {
             else -> 0L
         }
 
+        val effectiveFinishProsTaxesCents = when {
+            hasFinishProsTax -> finishProsTaxWithheld
+            finishProsAnnualCompCents > 0L -> kotlin.math.round(finishProsAnnualCompCents * FINISH_PROS_ASSUMED_TAX_RATE).toLong()
+            else -> 0L
+        }
+
         val finishProsForHousehold = when {
             finishProsAnnualCompCents > 0L -> finishProsAnnualCompCents
             else -> summary.finishProsTrackedCents
@@ -1736,7 +1838,7 @@ object FinanceAnalyticsEngine {
             effective401kCents = effective401kCents,
             matchEstimate = matchEstimate,
             finishProsAnnualCompCents = finishProsAnnualCompCents,
-            finishProsTaxesWithheldCents = finishProsTaxWithheld,
+            finishProsTaxesWithheldCents = effectiveFinishProsTaxesCents,
             householdTotalCompCents = primaryTotalCompCents + finishProsForHousehold,
         )
     }

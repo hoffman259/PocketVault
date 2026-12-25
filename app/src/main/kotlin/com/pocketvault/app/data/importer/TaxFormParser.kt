@@ -38,9 +38,10 @@ data class TaxFormSummary(
  */
 object TaxFormParser {
 
-    private val amountRegex = Regex("-?\\$?\\d{1,3}(?:,\\d{3})*\\.\\d{2}")
+    // Support both comma-formatted (128,500.00) and uncommad (128500.00) W-2/1099 amounts
+    private val amountRegex = Regex("(?<!\\d)-?\\$?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?!\\d)")
     private val yearRegex = Regex("\\b(20[1-3]\\d)\\b")
-    private val box12CodeRegex = Regex("\\b(D|AA|E|W)\\s+\\$?(\\d{1,3}(?:,\\d{3})*\\.\\d{2})\\b")
+    private val box12CodeRegex = Regex("\\b(D|AA|E|W)\\s+\\$?((?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2})(?!\\d)")
 
     fun looksLikeTaxForm(rawText: String): Boolean {
         val lower = rawText.lowercase(Locale.US)
@@ -169,21 +170,32 @@ object TaxFormParser {
             val line = lines[i]
             val lower = line.lowercase(Locale.US)
             var amounts = extractAmountsCents(line)
-            if (amounts.isEmpty() && i + 1 < lines.size) {
-                val next = lines[i + 1]
-                val nextAmts = extractAmountsCents(next)
-                val nonAmountText = next.replace(amountRegex, "").trim()
-                if (nextAmts.isNotEmpty() && (nonAmountText.length <= 10 || !looksLikeW2BoxHeader(next))) {
-                    amounts = nextAmts
+            if (amounts.isEmpty()) {
+                // Look ahead up to 2 lines for values below wrapped W-2 box headers
+                for (offset in 1..2) {
+                    if (i + offset >= lines.size) break
+                    val next = lines[i + offset]
+                    val nextAmts = extractAmountsCents(next)
+                    if (nextAmts.isNotEmpty()) {
+                        val nonAmountText = next.replace(amountRegex, "").trim()
+                        if (nonAmountText.length <= 10 || !looksLikeW2BoxHeader(next)) {
+                            amounts = nextAmts
+                        }
+                        break
+                    } else if (offset == 1 && looksLikeW2BoxHeader(next) && !lower.contains("wages, tips")) {
+                        // Don't skip past a different box header unless it's a wrapped line of the same row
+                        break
+                    }
                 }
             }
 
             if (payerName.isEmpty() && lower.contains("employer's name") && i + 1 < lines.size) {
                 val candidate = lines[i + 1]
                     .replace(amountRegex, "")
+                    .replace(Regex("\\b\\d{2}-\\d{7}\\b"), "")
                     .replace(Regex("\\s{2,}"), " ")
                     .trim()
-                if (candidate.isNotBlank()) {
+                if (candidate.isNotBlank() && !looksLikeW2BoxHeader(candidate)) {
                     payerName = candidate.take(48)
                 }
             }
@@ -198,33 +210,35 @@ object TaxFormParser {
 
             if (amounts.isEmpty()) continue
             val firstAmt = kotlin.math.abs(amounts.first())
+            val secondAmt = if (amounts.size >= 2) kotlin.math.abs(amounts[1]) else firstAmt
             val lastAmt = kotlin.math.abs(amounts.last())
 
-            when {
-                lower.contains("wages, tips") || Regex("^1\\s+wages").containsMatchIn(lower) -> {
-                    box1 = maxOf(box1, firstAmt)
-                    if (amounts.size >= 2 && lower.contains("federal income tax")) {
-                        box2 = maxOf(box2, lastAmt)
-                    }
-                }
-                lower.contains("federal income tax withheld") || Regex("^2\\s+federal").containsMatchIn(lower) -> {
-                    box2 = maxOf(box2, lastAmt)
-                }
-                lower.contains("social security tax withheld") || Regex("^4\\s+social").containsMatchIn(lower) -> {
-                    box4 = maxOf(box4, lastAmt)
-                }
-                lower.contains("medicare wages") || Regex("^5\\s+medicare").containsMatchIn(lower) -> {
-                    box5 = maxOf(box5, firstAmt)
-                    if (amounts.size >= 2 && lower.contains("medicare tax")) {
-                        box6 = maxOf(box6, lastAmt)
-                    }
-                }
-                lower.contains("medicare tax withheld") || Regex("^6\\s+medicare").containsMatchIn(lower) -> {
-                    box6 = maxOf(box6, lastAmt)
-                }
-                lower.contains("state income tax") || Regex("^17\\s+state").containsMatchIn(lower) -> {
-                    box17 = maxOf(box17, lastAmt)
-                }
+            val hasBox1 = lower.contains("wages, tips") || Regex("^1\\s+wages").containsMatchIn(lower)
+            val hasBox2 = lower.contains("federal income tax") || Regex("^2\\s+federal").containsMatchIn(lower)
+            val hasBox3 = lower.contains("social security wages") || Regex("^3\\s+social").containsMatchIn(lower)
+            val hasBox4 = lower.contains("social security tax") || Regex("^4\\s+social").containsMatchIn(lower)
+            val hasBox5 = lower.contains("medicare wages") || Regex("^5\\s+medicare").containsMatchIn(lower)
+            val hasBox6 = lower.contains("medicare tax") || Regex("^6\\s+medicare").containsMatchIn(lower)
+            val hasBox16 = lower.contains("state wages") || Regex("^16\\s+state").containsMatchIn(lower)
+            val hasBox17 = lower.contains("state income tax") || Regex("^17\\s+state").containsMatchIn(lower)
+
+            if (hasBox1) {
+                box1 = maxOf(box1, firstAmt)
+            }
+            if (hasBox2) {
+                box2 = maxOf(box2, if (hasBox1 && amounts.size >= 2) secondAmt else lastAmt)
+            }
+            if (hasBox4) {
+                box4 = maxOf(box4, if (hasBox3 && amounts.size >= 2) secondAmt else lastAmt)
+            }
+            if (hasBox5) {
+                box5 = maxOf(box5, firstAmt)
+            }
+            if (hasBox6) {
+                box6 = maxOf(box6, if (hasBox5 && amounts.size >= 2) secondAmt else lastAmt)
+            }
+            if (hasBox17) {
+                box17 = maxOf(box17, if (hasBox16 && amounts.size >= 2) secondAmt else lastAmt)
             }
         }
 

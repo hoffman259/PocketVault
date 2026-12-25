@@ -35,7 +35,7 @@ data class AdpPaystubSummary(
  */
 object AdpPaystubParser {
 
-    private val amountRegex = Regex("-?\\$?\\d{1,3}(?:,\\d{3})*\\.\\d{2}")
+    private val amountRegex = Regex("(?<!\\d)-?\\$?(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?!\\d)")
     private val explicitPayDateRegex = Regex(
         "(?:pay\\s*date|check\\s*date)\\s*:?\\s*(\\d{1,2}[/-]\\d{1,2}[/-]\\d{2,4})",
         RegexOption.IGNORE_CASE,

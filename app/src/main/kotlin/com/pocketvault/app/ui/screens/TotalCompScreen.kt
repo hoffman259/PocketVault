@@ -514,7 +514,9 @@ fun TotalCompContent(
         if (finishProsAnnualCompCents > 0L || summary.finishProsItems.isNotEmpty()) {
             item {
                 val trackedCents = summary.finishProsTrackedCents
-                val taxesAndUnlistedCents = (finishProsAnnualCompCents - trackedCents).coerceAtLeast(0L)
+                val fpTaxesCents = resolution.finishProsTaxesWithheldCents
+                val estNetAfterTaxCents = (finishProsAnnualCompCents - fpTaxesCents).coerceAtLeast(0L)
+                val unlistedRemainderCents = (estNetAfterTaxCents - trackedCents).coerceAtLeast(0L)
                 val trackedProgress = if (finishProsAnnualCompCents > 0L) {
                     (trackedCents.toFloat() / finishProsAnnualCompCents.toFloat()).coerceIn(0f, 1f)
                 } else {
@@ -547,9 +549,9 @@ fun TotalCompContent(
                                 )
                                 Text(
                                     text = if (hasFinishProsTaxForms) {
-                                        "From imported W-2 • Taxes withheld: ${MoneyFormat.format(resolution.finishProsTaxesWithheldCents, wholeDollars = true)}"
+                                        "From imported W-2 • Taxes withheld: ${MoneyFormat.format(fpTaxesCents, wholeDollars = true)}"
                                     } else {
-                                        "Tracked separately • Straight income minus taxes (no benefits or 401k)"
+                                        "Tracked separately • Assumed 16.76% tax withholding (no benefits or 401k)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
@@ -603,15 +605,15 @@ fun TotalCompContent(
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "Taxes + Unlisted Acct",
+                                    text = if (hasFinishProsTaxForms) "Taxes Withheld" else "Est. Taxes (16.76%)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                                 )
                                 Text(
-                                    text = MoneyFormat.format(taxesAndUnlistedCents, wholeDollars = true),
+                                    text = MoneyFormat.format(fpTaxesCents, wholeDollars = true),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    color = CoralAlert,
                                 )
                             }
                         }
@@ -621,7 +623,7 @@ fun TotalCompContent(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = "${summary.finishProsItems.size} deposit(s) tracked in linked accounts; remainder goes to taxes and unlisted account.",
+                                text = "${summary.finishProsItems.size} deposit(s) tracked • Est. take-home: ${MoneyFormat.format(estNetAfterTaxCents, true)} (${MoneyFormat.format(unlistedRemainderCents, true)} unlisted/remaining).",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                             )
