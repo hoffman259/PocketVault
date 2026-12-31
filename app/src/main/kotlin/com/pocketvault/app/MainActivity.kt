@@ -151,6 +151,9 @@ private fun PocketVaultRoot(
     val downloadProgressPct by viewModel.downloadProgressPct.collectAsState()
     val pendingAdpReview by viewModel.pendingAdpReview.collectAsState()
     var importAccountTarget by remember { mutableStateOf("acct_default_import") }
+    var pendingExportPassword by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingRestoreFileName by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Register ActivityResultLaunchers unconditionally at the root composable so they are
@@ -180,8 +183,19 @@ private fun PocketVaultRoot(
     val createBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
+        val pw = pendingExportPassword
+        pendingExportPassword = null
+        if (uri != null && !pw.isNullOrEmpty()) {
+            viewModel.exportEncryptedBackup(uri, pw)
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
         if (uri != null) {
-            viewModel.exportEncryptedBackup(uri)
+            pendingRestoreUri = uri
+            pendingRestoreFileName = resolveFileName(uri)
         }
     }
 
@@ -546,8 +560,29 @@ private fun PocketVaultRoot(
                     onLoadSampleData = { viewModel.loadSampleData() },
                     onClearSampleData = { viewModel.clearSampleData() },
                     onToggleBiometrics = { viewModel.toggleBiometrics(it) },
-                    onExportBackup = {
-                        createBackupLauncher.launch("pocketvault-backup-${LocalDate.now()}.db.enc")
+                    onExportBackup = { password ->
+                        pendingExportPassword = password
+                        createBackupLauncher.launch("PocketVault_Backup_${LocalDate.now()}.pvbackup")
+                    },
+                    onPickRestoreBackup = {
+                        runCatching {
+                            restoreBackupLauncher.launch(arrayOf("*/*"))
+                        }.onFailure { err ->
+                            viewModel.showMessage("Could not open backup picker: ${err.message}")
+                        }
+                    },
+                    pendingRestoreFileName = pendingRestoreFileName,
+                    onConfirmRestoreBackup = { password ->
+                        val uri = pendingRestoreUri
+                        pendingRestoreUri = null
+                        pendingRestoreFileName = null
+                        if (uri != null) {
+                            viewModel.restoreEncryptedBackup(uri, password)
+                        }
+                    },
+                    onDismissRestoreBackup = {
+                        pendingRestoreUri = null
+                        pendingRestoreFileName = null
                     },
                     onLockVault = { viewModel.lockVault() },
                 )

@@ -563,13 +563,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportEncryptedBackup(destUri: Uri) {
+    fun exportEncryptedBackup(destUri: Uri, password: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.exportEncryptedBackup(destUri)
+            val res = repository.exportEncryptedBackup(destUri, password)
             _isBusy.value = false
             res.onSuccess { _statusMessage.value = it }
                 .onFailure { _statusMessage.value = "Backup failed: ${it.message}" }
+        }
+    }
+
+    fun restoreEncryptedBackup(sourceUri: Uri, password: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.restoreEncryptedBackup(sourceUri, password)
+            _isBusy.value = false
+            res.onSuccess { _statusMessage.value = it }
+                .onFailure { _statusMessage.value = "Restore failed: ${it.message}" }
         }
     }
 }

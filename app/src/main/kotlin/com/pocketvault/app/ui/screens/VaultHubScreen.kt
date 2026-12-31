@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -97,12 +98,17 @@ fun VaultHubScreen(
     onLoadSampleData: () -> Unit,
     onClearSampleData: () -> Unit,
     onToggleBiometrics: (Boolean) -> Unit,
-    onExportBackup: () -> Unit,
+    onExportBackup: (password: String) -> Unit,
+    onPickRestoreBackup: () -> Unit,
+    pendingRestoreFileName: String? = null,
+    onConfirmRestoreBackup: (password: String) -> Unit = {},
+    onDismissRestoreBackup: () -> Unit = {},
     onLockVault: () -> Unit,
 ) {
     var setupToken by remember { mutableStateOf("") }
     var showAddAccountDialog by remember { mutableStateOf(false) }
     var showImportedFilesDialog by remember { mutableStateOf(false) }
+    var showExportBackupDialog by remember { mutableStateOf(false) }
     val importedFileBatches = remember(state.importBatches) {
         state.importBatches
             .filter { it.sourceType != ImportSourceType.SIMPLEFIN }
@@ -387,31 +393,36 @@ fun VaultHubScreen(
             }
         }
 
-        // 5. Privacy, Biometrics & Encrypted Backup
+        // 5. Privacy, Biometrics & Portable Encrypted Backup / Restore
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Privacy & Security", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Privacy, Security & Transfer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Protected by Device Fingerprint (Android Keystore AES-256). No password required.",
+                        text = "Protected by Device Fingerprint (Android Keystore AES-256). Export a password-encrypted .pvbackup file to transfer all accounts, transactions, holdings, paystubs, tax forms, rules, budgets, and SimpleFIN connection to a new phone.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     HorizontalDivider()
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(onClick = onExportBackup, enabled = !isBusy) {
+                        Button(onClick = { showExportBackupDialog = true }, enabled = !isBusy) {
                             Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Export Encrypted DB")
+                            Text("Export Backup")
                         }
-                        FilledTonalButton(onClick = onLockVault) {
-                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        OutlinedButton(onClick = onPickRestoreBackup, enabled = !isBusy) {
+                            Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Lock Vault")
+                            Text("Restore Backup")
                         }
+                    }
+                    FilledTonalButton(onClick = onLockVault) {
+                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Lock Vault")
                     }
                 }
             }
@@ -594,6 +605,115 @@ fun VaultHubScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddAccountDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Export Portable Encrypted Backup Dialog
+    if (showExportBackupDialog) {
+        var password by remember { mutableStateOf("") }
+        var confirmPassword by remember { mutableStateOf("") }
+        var errorText by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showExportBackupDialog = false },
+            title = { Text("Export Encrypted Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Create a password-encrypted .pvbackup file containing all accounts, transactions, holdings, paystubs, tax forms, budgets, rules, and SimpleFIN connection.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorText = null
+                        },
+                        label = { Text("Backup Password (min 6 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = {
+                            confirmPassword = it
+                            errorText = null
+                        },
+                        label = { Text("Confirm Backup Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (errorText != null) {
+                        Text(
+                            text = errorText!!,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        when {
+                            password.length < 6 -> errorText = "Password must be at least 6 characters."
+                            password != confirmPassword -> errorText = "Passwords do not match."
+                            else -> {
+                                val chosen = password
+                                showExportBackupDialog = false
+                                onExportBackup(chosen)
+                            }
+                        }
+                    },
+                ) { Text("Save Backup") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportBackupDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Restore Portable Encrypted Backup Dialog
+    if (pendingRestoreFileName != null) {
+        var restorePassword by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = onDismissRestoreBackup,
+            title = { Text("Restore Encrypted Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "File: $pendingRestoreFileName",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Enter the password used when creating this backup. Restoring will replace any current data on this phone with the backup contents.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = restorePassword,
+                        onValueChange = { restorePassword = it },
+                        label = { Text("Backup Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirmRestoreBackup(restorePassword) },
+                    enabled = restorePassword.isNotEmpty() && !isBusy,
+                ) { Text("Restore Now") }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRestoreBackup) { Text("Cancel") }
             },
         )
     }

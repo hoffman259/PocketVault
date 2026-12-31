@@ -2,6 +2,7 @@ package com.pocketvault.app.data
 
 import android.content.Context
 import android.net.Uri
+import com.pocketvault.app.data.backup.VaultBackupCodec
 import com.pocketvault.app.data.categorizer.OllamaClient
 import com.pocketvault.app.data.categorizer.RulesCategorizer
 import com.pocketvault.app.data.db.VaultDatabase
@@ -1296,19 +1297,39 @@ class VaultRepository(private val appContext: Context) {
         appUpdater.downloadApk(appContext, updateInfo, token, onProgress)
     }
 
-    // --- Encrypted Backup Export ---
-    suspend fun exportEncryptedBackup(destUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+    // --- Portable Password-Encrypted Backup & Restore ---
+    suspend fun exportEncryptedBackup(destUri: Uri, password: String): Result<String> = withContext(Dispatchers.IO) {
         val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
         runCatching {
-            val dbFile: File = database.getDatabaseFile()
+            val snapshot = database.exportSnapshot()
+            val chars = password.toCharArray()
+            val encrypted = try {
+                VaultBackupCodec.encrypt(snapshot, chars)
+            } finally {
+                chars.fill('\u0000')
+            }
             val out = appContext.contentResolver.openOutputStream(destUri)
                 ?: error("Could not open backup destination")
-            out.use { outputStream ->
-                dbFile.inputStream().use { inputStream ->
-                    inputStream.copyTo(outputStream)
-                }
+            out.use { it.write(encrypted) }
+            val sizeKb = (encrypted.size + 1023) / 1024
+            "Encrypted backup saved (${snapshot.accounts.size} accounts, ${snapshot.transactions.size} transactions, $sizeKb KB)."
+        }
+    }
+
+    suspend fun restoreEncryptedBackup(sourceUri: Uri, password: String): Result<String> = withContext(Dispatchers.IO) {
+        val database = db ?: return@withContext Result.failure(IllegalStateException("Vault is locked"))
+        runCatching {
+            val encrypted = appContext.contentResolver.openInputStream(sourceUri)?.use { it.readBytes() }
+                ?: error("Could not open backup file")
+            val chars = password.toCharArray()
+            val snapshot = try {
+                VaultBackupCodec.decrypt(encrypted, chars)
+            } finally {
+                chars.fill('\u0000')
             }
-            "Encrypted vault backup saved (${dbFile.length() / 1024} KB)."
+            database.restoreSnapshot(snapshot)
+            refreshState()
+            "Restored ${snapshot.accounts.size} accounts, ${snapshot.transactions.size} transactions, ${snapshot.holdings.size} holdings & all settings."
         }
     }
 }

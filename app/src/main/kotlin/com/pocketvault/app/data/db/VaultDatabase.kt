@@ -3,6 +3,15 @@ package com.pocketvault.app.data.db
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import com.pocketvault.app.data.backup.BackupAccount
+import com.pocketvault.app.data.backup.BackupBalanceSnapshot
+import com.pocketvault.app.data.backup.BackupBudget
+import com.pocketvault.app.data.backup.BackupCategory
+import com.pocketvault.app.data.backup.BackupCategoryRule
+import com.pocketvault.app.data.backup.BackupHolding
+import com.pocketvault.app.data.backup.BackupImportBatch
+import com.pocketvault.app.data.backup.BackupTransaction
+import com.pocketvault.app.data.backup.VaultBackupSnapshot
 import com.pocketvault.app.data.model.Account
 import com.pocketvault.app.data.model.AccountType
 import com.pocketvault.app.data.model.BalanceSnapshot
@@ -631,6 +640,263 @@ class VaultDatabase(
 
     fun removeSetting(key: String) {
         writableDatabase.delete("vault_settings", "setting_key = ?", arrayOf(key))
+    }
+
+    // --- Portable Encrypted Backup Snapshot ---
+    fun exportSnapshot(): VaultBackupSnapshot {
+        val db = readableDatabase
+        db.beginTransaction()
+        return try {
+            val snapshot = VaultBackupSnapshot(
+                createdAtEpochMs = System.currentTimeMillis(),
+                accounts = getAllAccounts().map {
+                    BackupAccount(
+                        id = it.id,
+                        externalId = it.externalId,
+                        name = it.name,
+                        institution = it.institution,
+                        type = it.type.name,
+                        balanceCents = it.balanceCents,
+                        currency = it.currency,
+                        lastSyncedEpochMs = it.lastSyncedEpochMs,
+                        isSample = it.isSample,
+                    )
+                },
+                categories = getAllCategories().map {
+                    BackupCategory(
+                        id = it.id,
+                        name = it.name,
+                        colorHex = it.colorHex,
+                        isIncome = it.isIncome,
+                        isTransfer = it.isTransfer,
+                        isSystem = it.isSystem,
+                    )
+                },
+                transactions = getAllTransactions().map {
+                    BackupTransaction(
+                        id = it.id,
+                        externalId = it.externalId,
+                        fingerprint = it.fingerprint,
+                        accountId = it.accountId,
+                        postedDate = it.postedDate.toString(),
+                        amountCents = it.amountCents,
+                        merchant = it.merchant,
+                        rawDescription = it.rawDescription,
+                        categoryId = it.categoryId,
+                        isTransfer = it.isTransfer,
+                        isRecurring = it.isRecurring,
+                        notes = it.notes,
+                        importBatchId = it.importBatchId,
+                        isSample = it.isSample,
+                    )
+                },
+                holdings = getAllHoldings().map {
+                    BackupHolding(
+                        id = it.id,
+                        accountId = it.accountId,
+                        symbol = it.symbol,
+                        name = it.name,
+                        shares = it.shares,
+                        costBasisCents = it.costBasisCents,
+                        marketValueCents = it.marketValueCents,
+                        assetClass = it.assetClass,
+                        updatedEpochMs = it.updatedEpochMs,
+                        isSample = it.isSample,
+                    )
+                },
+                balanceSnapshots = getAllBalanceSnapshots().map {
+                    BackupBalanceSnapshot(
+                        id = it.id,
+                        accountId = it.accountId,
+                        snapshotDate = it.snapshotDate.toString(),
+                        balanceCents = it.balanceCents,
+                        isSample = it.isSample,
+                    )
+                },
+                categoryRules = getAllRules().map {
+                    BackupCategoryRule(
+                        id = it.id,
+                        name = it.name,
+                        pattern = it.pattern,
+                        matchType = it.matchType.name,
+                        categoryId = it.categoryId,
+                        priority = it.priority,
+                        isBuiltIn = it.isBuiltIn,
+                    )
+                },
+                budgets = getAllBudgets().map {
+                    BackupBudget(
+                        id = it.id,
+                        categoryId = it.categoryId,
+                        monthlyLimitCents = it.monthlyLimitCents,
+                        alertThresholdPercent = it.alertThresholdPercent,
+                    )
+                },
+                importBatches = getAllImportBatches().map {
+                    BackupImportBatch(
+                        id = it.id,
+                        fileName = it.fileName,
+                        sourceType = it.sourceType.name,
+                        importedAtEpochMs = it.importedAtEpochMs,
+                        rowCount = it.rowCount,
+                        duplicateCount = it.duplicateCount,
+                    )
+                },
+                settings = getAllSettings(),
+            )
+            db.setTransactionSuccessful()
+            snapshot
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun restoreSnapshot(snapshot: VaultBackupSnapshot) {
+        val preserveBiometric = getSetting("biometric_enabled") == "true"
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("transactions", null, null)
+            db.delete("holdings", null, null)
+            db.delete("balance_snapshots", null, null)
+            db.delete("category_rules", null, null)
+            db.delete("budgets", null, null)
+            db.delete("import_batches", null, null)
+            db.delete("accounts", null, null)
+            db.delete("categories", null, null)
+            db.delete("vault_settings", null, null)
+
+            seedDefaultCategories(db)
+
+            for (cat in snapshot.categories) {
+                val cv = ContentValues().apply {
+                    put("id", cat.id)
+                    put("name", cat.name)
+                    put("color_hex", cat.colorHex)
+                    put("is_income", if (cat.isIncome) 1 else 0)
+                    put("is_transfer", if (cat.isTransfer) 1 else 0)
+                    put("is_system", if (cat.isSystem) 1 else 0)
+                }
+                db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (acct in snapshot.accounts) {
+                val cv = ContentValues().apply {
+                    put("id", acct.id)
+                    put("external_id", acct.externalId)
+                    put("name", acct.name)
+                    put("institution", acct.institution)
+                    put("type", acct.type)
+                    put("balance_cents", acct.balanceCents)
+                    put("currency", acct.currency)
+                    put("last_synced_ms", acct.lastSyncedEpochMs)
+                    put("is_sample", if (acct.isSample) 1 else 0)
+                }
+                db.insertWithOnConflict("accounts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (tx in snapshot.transactions) {
+                val cv = ContentValues().apply {
+                    put("id", tx.id)
+                    put("external_id", tx.externalId)
+                    put("fingerprint", tx.fingerprint)
+                    put("account_id", tx.accountId)
+                    put("posted_date", tx.postedDate)
+                    put("amount_cents", tx.amountCents)
+                    put("merchant", tx.merchant)
+                    put("raw_description", tx.rawDescription)
+                    put("category_id", tx.categoryId)
+                    put("is_transfer", if (tx.isTransfer) 1 else 0)
+                    put("is_recurring", if (tx.isRecurring) 1 else 0)
+                    put("notes", tx.notes)
+                    put("import_batch_id", tx.importBatchId)
+                    put("is_sample", if (tx.isSample) 1 else 0)
+                }
+                db.insertWithOnConflict("transactions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (h in snapshot.holdings) {
+                val cv = ContentValues().apply {
+                    put("id", h.id)
+                    put("account_id", h.accountId)
+                    put("symbol", h.symbol)
+                    put("name", h.name)
+                    put("shares", h.shares)
+                    put("cost_basis_cents", h.costBasisCents)
+                    put("market_value_cents", h.marketValueCents)
+                    put("asset_class", h.assetClass)
+                    put("updated_ms", h.updatedEpochMs)
+                    put("is_sample", if (h.isSample) 1 else 0)
+                }
+                db.insertWithOnConflict("holdings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (s in snapshot.balanceSnapshots) {
+                val cv = ContentValues().apply {
+                    put("id", s.id)
+                    put("account_id", s.accountId)
+                    put("snapshot_date", s.snapshotDate)
+                    put("balance_cents", s.balanceCents)
+                    put("is_sample", if (s.isSample) 1 else 0)
+                }
+                db.insertWithOnConflict("balance_snapshots", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (r in snapshot.categoryRules) {
+                val cv = ContentValues().apply {
+                    put("id", r.id)
+                    put("name", r.name)
+                    put("pattern", r.pattern)
+                    put("match_type", r.matchType)
+                    put("category_id", r.categoryId)
+                    put("priority", r.priority)
+                    put("is_built_in", if (r.isBuiltIn) 1 else 0)
+                }
+                db.insertWithOnConflict("category_rules", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (b in snapshot.budgets) {
+                val cv = ContentValues().apply {
+                    put("id", b.id)
+                    put("category_id", b.categoryId)
+                    put("monthly_limit_cents", b.monthlyLimitCents)
+                    put("alert_threshold_pct", b.alertThresholdPercent)
+                }
+                db.insertWithOnConflict("budgets", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for (batch in snapshot.importBatches) {
+                val cv = ContentValues().apply {
+                    put("id", batch.id)
+                    put("file_name", batch.fileName)
+                    put("source_type", batch.sourceType)
+                    put("imported_at_ms", batch.importedAtEpochMs)
+                    put("row_count", batch.rowCount)
+                    put("duplicate_count", batch.duplicateCount)
+                }
+                db.insertWithOnConflict("import_batches", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            for ((k, v) in snapshot.settings) {
+                val cv = ContentValues().apply {
+                    put("setting_key", k)
+                    put("setting_value", v)
+                }
+                db.insertWithOnConflict("vault_settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            if (preserveBiometric) {
+                val cv = ContentValues().apply {
+                    put("setting_key", "biometric_enabled")
+                    put("setting_value", "true")
+                }
+                db.insertWithOnConflict("vault_settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     // --- Sample Data Cleanup ---
